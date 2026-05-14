@@ -1,3 +1,5 @@
+/* SECTION: Design tokens and global reset */
+/* Root variables define the app palette, typography, and reusable surface colors. */
 :root {
   color-scheme: light;
   font-family:
@@ -53,6 +55,8 @@ button {
   border: 0;
 }
 
+/* SECTION: App shell and navigation */
+/* The shell keeps desktop navigation fixed while the workspace scrolls independently. */
 .app-shell {
   display: grid;
   grid-template-columns: 264px minmax(0, 1fr);
@@ -196,6 +200,8 @@ button {
   background: var(--teal);
 }
 
+/* SECTION: Workspace and shared controls */
+/* Shared text, buttons, search, and form primitives used across every page. */
 .workspace {
   min-width: 0;
   overflow-x: hidden;
@@ -253,6 +259,10 @@ h3 {
   font-size: 22px;
   line-height: 1.35;
   letter-spacing: 0;
+}
+
+.multiline-text {
+  white-space: pre-line;
 }
 
 .topbar-actions {
@@ -351,6 +361,8 @@ h3 {
   color: var(--teal);
 }
 
+/* SECTION: Dashboard and shared panels */
+/* Dashboard grid, cards, and panels establish the main content rhythm. */
 .dashboard-grid {
   display: grid;
   grid-template-columns: repeat(12, minmax(0, 1fr));
@@ -809,6 +821,8 @@ td span {
   line-height: 1.45;
 }
 
+/* SECTION: Tables and compact metrics */
+/* Tables, accuracy meters, and score bars support bank and import previews. */
 .accuracy {
   display: grid;
   width: 120px;
@@ -848,6 +862,8 @@ td span {
   gap: 16px;
 }
 
+/* SECTION: Page layout grids */
+/* Page-specific grids keep banks, editor, tools, and stacked pages aligned. */
 .banks-layout {
   display: grid;
   grid-template-columns: repeat(12, minmax(0, 1fr));
@@ -894,6 +910,8 @@ td span {
   grid-column: span 5;
 }
 
+/* SECTION: Import workbench */
+/* Import styles cover templates, drag-and-drop, raw text editing, and commit controls. */
 .import-workbench {
   padding-bottom: 20px;
 }
@@ -933,6 +951,18 @@ td span {
   border-radius: 8px;
   background: #f8fbfa;
   text-align: center;
+  cursor: pointer;
+  transition:
+    border-color 150ms ease,
+    background 150ms ease,
+    box-shadow 150ms ease;
+}
+
+.dropzone.drag-active,
+.dropzone:focus-within {
+  border-color: var(--teal);
+  background: var(--teal-soft);
+  box-shadow: 0 0 0 3px rgba(15, 118, 110, 0.14);
 }
 
 .dropzone .icon {
@@ -951,6 +981,16 @@ td span {
   color: var(--muted);
   font-size: 13px;
   font-weight: 600;
+}
+
+.dropzone .dropzone-feedback {
+  max-width: 260px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #ffffff;
+  color: var(--teal-dark);
+  font-size: 12px;
+  font-weight: 800;
 }
 
 .dropzone input {
@@ -1043,9 +1083,29 @@ td span {
   font-weight: 800;
 }
 
+.timer.warning {
+  background: #991b1b;
+}
+
 .progress-line {
   height: 8px;
   margin: 18px 0 24px;
+}
+
+.exam-time-line {
+  height: 4px;
+  margin: -14px 0 24px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: #fee2e2;
+}
+
+.exam-time-line span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: #dc2626;
+  transition: width 0.2s ease;
 }
 
 .question-card {
@@ -1113,6 +1173,11 @@ td span {
 .feedback.wrong {
   background: var(--red-soft);
   color: #842218;
+}
+
+.feedback.pending {
+  background: var(--soft);
+  color: var(--muted);
 }
 
 .feedback p {
@@ -1189,6 +1254,8 @@ td span {
   background: #ffffff;
 }
 
+/* SECTION: Dark theme overrides */
+/* Dark mode reuses existing component classes while swapping surfaces and text colors. */
 .theme-dark {
   background: #0f1716;
 }
@@ -1224,6 +1291,7 @@ td span {
 }
 
 .theme-dark .search-box,
+.theme-dark .dropzone,
 .theme-dark input,
 .theme-dark select,
 .theme-dark textarea,
@@ -1237,6 +1305,16 @@ td span {
 .theme-dark .folder-card {
   border-color: rgba(255, 255, 255, 0.14);
   background: #101817;
+}
+
+.theme-dark .dropzone.drag-active,
+.theme-dark .dropzone:focus-within {
+  background: #12332f;
+}
+
+.theme-dark .dropzone .dropzone-feedback {
+  background: #16211f;
+  color: #a4f0e6;
 }
 
 .project-grid,
@@ -1667,6 +1745,8 @@ kbd {
   font-weight: 850;
 }
 
+/* SECTION: Responsive layouts */
+/* Breakpoints collapse dense desktop grids into tablet and mobile-friendly flows. */
 @media (max-width: 1180px) {
   .app-shell {
     grid-template-columns: 86px minmax(0, 1fr);
@@ -1957,6 +2037,8 @@ kbd {
   }
 }
 
+/* SECTION: Motion accessibility */
+/* Honors reduced-motion preferences by removing transitions and smooth scrolling. */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

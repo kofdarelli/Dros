@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type DragEvent } from "react";
 import {
   banks as initialBanks,
   courseProjects as initialCourseProjects,
@@ -11,6 +11,8 @@ import { parseImport } from "./importers";
 import { loadStoredValues, saveStoredValue } from "./localDatabase";
 import type { CourseProject, Difficulty, ImportRow, QuestionBank, StudyQuestion } from "./types";
 
+// SECTION: View and state models
+// These local types describe UI-only state that is not part of the shared domain model.
 type Page =
   | "Dashboard"
   | "Import"
@@ -116,7 +118,13 @@ type ExamConfig = {
   randomizeOptions: boolean;
   hideExplanations: boolean;
 };
+type ActiveExamTimer = {
+  endsAt: number;
+  totalSeconds: number;
+};
 
+// SECTION: Navigation and persistence configuration
+// Navigation labels drive page routing, and storage keys map React state into browser storage.
 const navItems: Page[] = [
   "Dashboard",
   "Import",
@@ -162,13 +170,19 @@ const storageKeys = {
   versionHistory: "studyvault:version-history",
 };
 
+// SECTION: App boot helpers
+// Reads the requested page from the URL when the app first mounts.
 function getInitialPage(): Page {
   if (typeof window === "undefined") return "Dashboard";
   const requested = new URLSearchParams(window.location.search).get("page");
   return navItems.includes(requested as Page) ? (requested as Page) : "Dashboard";
 }
 
+// SECTION: App composition and state orchestration
+// Owns persisted state, derived data, workflow actions, and page-level routing.
 function App() {
+  // SECTION: Root app state
+  // These values represent the local study database and the active UI controls.
   const [activePage, setActivePage] = useState<Page>(() => getInitialPage());
   const [databaseLoaded, setDatabaseLoaded] = useState(false);
   const [bankList, setBankList] = useState<QuestionBank[]>(initialBanks);
@@ -187,6 +201,8 @@ function App() {
   const [includeDue, setIncludeDue] = useState(true);
   const [activeQuiz, setActiveQuiz] = useState<StudyQuestion[] | null>(null);
   const [quizIndex, setQuizIndex] = useState(0);
+  const [activeExamTimer, setActiveExamTimer] = useState<ActiveExamTimer | null>(null);
+  const [examSecondsRemaining, setExamSecondsRemaining] = useState(0);
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [flags, setFlags] = useState<Record<string, boolean>>({});
   const [guesses, setGuesses] = useState<Record<string, boolean>>({});
@@ -208,6 +224,8 @@ function App() {
   const [examConfig, setExamConfig] = useState<ExamConfig>(defaultExamConfig);
   const [editorDraft, setEditorDraft] = useState<EditorDraft>(defaultEditorDraft);
 
+  // SECTION: Browser storage hydration
+  // Loads saved app state once, then falls back to seed data if persistence is unavailable.
   useEffect(() => {
     let cancelled = false;
 
@@ -258,6 +276,8 @@ function App() {
     };
   }, []);
 
+  // SECTION: Browser storage persistence
+  // Persists each user-editable state slice after the initial database load completes.
   useEffect(() => persistDatabaseValue(databaseLoaded, storageKeys.banks, bankList), [databaseLoaded, bankList]);
   useEffect(() => persistDatabaseValue(databaseLoaded, storageKeys.courseProjects, courseProjectList), [databaseLoaded, courseProjectList]);
   useEffect(() => persistDatabaseValue(databaseLoaded, storageKeys.importRows, importRows), [databaseLoaded, importRows]);
@@ -295,6 +315,8 @@ function App() {
   ]);
   useEffect(() => persistDatabaseValue(databaseLoaded, storageKeys.questionCount, questionCount), [databaseLoaded, questionCount]);
 
+  // SECTION: Derived view models
+  // Memoized projections keep pages fast and centralize filtering, analytics, and summaries.
   const importSummary = useMemo(() => summarizeImport(importRows), [importRows]);
   const appStats = useMemo(() => summarizeQuestions(questionList, sessionHistory), [questionList, sessionHistory]);
   const weakTopicList = useMemo(() => deriveWeakTopics(questionList), [questionList]);
@@ -348,6 +370,8 @@ function App() {
     visibleBankIds,
   ]);
 
+  // SECTION: Project and bank actions
+  // Creates, selects, and updates the containers that questions belong to.
   const changeSelectedProject = (projectId: string) => {
     setSelectedProjectId(projectId);
     setSelectedBank("all");
@@ -401,6 +425,8 @@ function App() {
     setBankCreatorOpen(false);
   };
 
+  // SECTION: Import actions
+  // Commits validated import rows into a selected bank and updates bank counts.
   const addImportedQuestionsToBank = (bankId: string) => {
     const bank = bankList.find((item) => item.id === bankId);
     if (!bank) return 0;
@@ -440,6 +466,8 @@ function App() {
     return importedQuestions.length;
   };
 
+  // SECTION: Question, quiz, and review actions
+  // Keeps question metrics and bank aggregates in sync when studying or editing content.
   const updateQuestionsAndBanks = (updater: (current: StudyQuestion[]) => StudyQuestion[]) => {
     setQuestionList((current) => {
       const nextQuestions = updater(current);
@@ -483,13 +511,32 @@ function App() {
     const ordered = randomizeOptions ? shuffleItems(candidates) : candidates;
     setActiveQuiz(ordered.slice(0, Math.max(1, Math.min(questionCount, ordered.length))));
     setQuizIndex(0);
+    if (modeOverride === "Timed Exam") {
+      startExamTimer(examConfig.timeLimit);
+    } else {
+      clearExamTimer();
+    }
     setAnswers({});
     setFlags({});
     setGuesses({});
     setActivePage("Practice");
   };
 
-  const endQuiz = () => {
+  const clearExamTimer = () => {
+    setActiveExamTimer(null);
+    setExamSecondsRemaining(0);
+  };
+
+  const startExamTimer = (timeLimitMinutes: number) => {
+    const totalSeconds = Math.max(60, Math.round(timeLimitMinutes * 60));
+    setActiveExamTimer({
+      endsAt: Date.now() + totalSeconds * 1000,
+      totalSeconds,
+    });
+    setExamSecondsRemaining(totalSeconds);
+  };
+
+  const endQuiz = (message?: string) => {
     if (activeQuiz) {
       const answered = activeQuiz.filter((question) => answers[question.id]);
       const correct = answered.filter((question) => answers[question.id] === question.correctAnswer).length;
@@ -505,11 +552,29 @@ function App() {
         },
         ...current,
       ].slice(0, 20));
+      if (message) setExportMessage(message);
     }
     setActiveQuiz(null);
     setQuizIndex(0);
+    clearExamTimer();
     setActivePage("Dashboard");
   };
+
+  useEffect(() => {
+    if (!activeQuiz || quizMode !== "Timed Exam" || !activeExamTimer) return;
+
+    const updateRemainingTime = () => {
+      const nextSeconds = Math.max(0, Math.ceil((activeExamTimer.endsAt - Date.now()) / 1000));
+      setExamSecondsRemaining(nextSeconds);
+      if (nextSeconds === 0) {
+        endQuiz("Timed exam submitted automatically when time expired.");
+      }
+    };
+
+    updateRemainingTime();
+    const timerId = window.setInterval(updateRemainingTime, 1000);
+    return () => window.clearInterval(timerId);
+  }, [activeQuiz, activeExamTimer, answers, quizMode]);
 
   const answerQuestion = (questionId: string, answer: string) => {
     const wasAnswered = Boolean(answers[questionId]);
@@ -637,6 +702,8 @@ function App() {
     setExportMessage("Merged duplicate candidate and updated bank counts.");
   };
 
+  // SECTION: Tools actions
+  // Powers exam generation, bulk cleanup, duplicate handling, and export status messages.
   const buildExamBlueprint = () => {
     const pool = getQuizCandidates("Timed Exam");
     const selected = (examConfig.randomizeQuestions ? shuffleItems(pool) : pool).slice(0, Math.min(examConfig.questions, pool.length));
@@ -647,6 +714,7 @@ function App() {
     setQuizMode("Timed Exam");
     setActiveQuiz(selected);
     setQuizIndex(0);
+    startExamTimer(examConfig.timeLimit);
     setAnswers({});
     setFlags({});
     setGuesses({});
@@ -686,6 +754,8 @@ function App() {
     }
   };
 
+  // SECTION: Page routing
+  // Renders one top-level page at a time while sharing root state through props.
   return (
     <div className={darkMode ? "app-shell theme-dark" : "app-shell"}>
       <Sidebar activePage={activePage} stats={appStats} onNavigate={setActivePage} />
@@ -762,6 +832,9 @@ function App() {
         {activePage === "Practice" && (
           <PracticePage
             activeQuiz={activeQuiz}
+            activeExamTimer={activeExamTimer}
+            examSecondsRemaining={examSecondsRemaining}
+            hideTimedExamFeedback={quizMode === "Timed Exam" && examConfig.hideExplanations}
             quizIndex={quizIndex}
             answers={answers}
             flags={flags}
@@ -864,6 +937,8 @@ function App() {
   );
 }
 
+// SECTION: Layout components
+// Sidebar and top bar provide persistent navigation, search, and quick actions.
 function Sidebar({ activePage, stats, onNavigate }: { activePage: Page; stats: AppStats; onNavigate: (page: Page) => void }) {
   const target = Math.max(10, stats.dueToday || stats.questionsStudied || 10);
   const progress = Math.min(100, (stats.questionsStudied / target) * 100);
@@ -934,6 +1009,8 @@ function TopBar({
   );
 }
 
+// SECTION: Dashboard components
+// Dashboard panels summarize study progress, import health, weak topics, and recent scores.
 function Dashboard(props: {
   stats: AppStats;
   importSummary: ReturnType<typeof summarizeImport>;
@@ -1329,6 +1406,8 @@ function RecentScores({ sessions }: { sessions: SessionSummary[] }) {
   );
 }
 
+// SECTION: Import workflow
+// Handles file/text ingestion, parser feedback, validation preview, and commit-to-bank controls.
 function ImportPage({
   banks,
   rows,
@@ -1351,25 +1430,79 @@ function ImportPage({
   const [rawText, setRawText] = useState("");
   const [fileName, setFileName] = useState("");
   const [commitMessage, setCommitMessage] = useState("");
+  // Tracks import status messages shown inside the upload dropzone.
+  const [importFeedback, setImportFeedback] = useState("");
+  // Drives the highlighted dropzone state while a file or text is dragged over it.
+  const [isDraggingImport, setIsDraggingImport] = useState(false);
   const targetBank = banks.find((bank) => bank.id === selectedBank);
   const importableCount = rows.filter((row) => row.status !== "error").length;
 
   const parseCurrent = () => {
     setRows(parseImport(fileName, rawText));
     setCommitMessage("");
+    setImportFeedback("Import text validated.");
   };
 
   const onFileChange = (file: File | undefined) => {
     if (!file) return;
+    if (!isSupportedImportFile(file.name)) {
+      setImportFeedback("Use a CSV, TXT, JSON, or GIFT file.");
+      return;
+    }
+
+    // File picker and drag-and-drop both use this reader so imports are parsed consistently.
     setFileName(file.name);
+    setImportFeedback(`Reading ${file.name}...`);
     const reader = new FileReader();
     reader.onload = () => {
       const content = String(reader.result ?? "");
       setRawText(content);
       setRows(parseImport(file.name, content));
       setCommitMessage("");
+      setImportFeedback(`${file.name} imported and validated.`);
+    };
+    reader.onerror = () => {
+      setImportFeedback(`Could not read ${file.name}.`);
     };
     reader.readAsText(file);
+  };
+
+  const onDropImport = (event: DragEvent<HTMLLabelElement>) => {
+    event.preventDefault();
+    setIsDraggingImport(false);
+
+    // Prefer dropped files when present; fall back to plain text for copied question blocks.
+    const file = event.dataTransfer.files?.[0];
+    if (file) {
+      onFileChange(file);
+      return;
+    }
+
+    const droppedText = event.dataTransfer.getData("text/plain").trim();
+    if (droppedText) {
+      const droppedFileName = fileName || "dropped.txt";
+      setFileName(droppedFileName);
+      setRawText(droppedText);
+      setRows(parseImport(droppedFileName, droppedText));
+      setCommitMessage("");
+      setImportFeedback("Dropped text imported and validated.");
+      return;
+    }
+
+    setImportFeedback("Drop a supported file or plain text.");
+  };
+
+  const onDragOverImport = (event: DragEvent<HTMLLabelElement>) => {
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+    setIsDraggingImport(true);
+  };
+
+  const onDragLeaveImport = (event: DragEvent<HTMLLabelElement>) => {
+    // Ignore transitions between children inside the dropzone so the highlight does not flicker.
+    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+      setIsDraggingImport(false);
+    }
   };
 
   const commitImport = () => {
@@ -1391,20 +1524,27 @@ function ImportPage({
             <h2>Upload, clean, validate, then import</h2>
           </div>
           <div className="template-actions">
-            <button className="button secondary" onClick={() => { setFileName("template.csv"); setRawText(csvTemplate); setRows([]); setCommitMessage(""); }}>
+            <button className="button secondary" onClick={() => { setFileName("template.csv"); setRawText(csvTemplate); setRows([]); setCommitMessage(""); setImportFeedback(""); }}>
               CSV template
             </button>
-            <button className="button secondary" onClick={() => { setFileName("template.gift"); setRawText(giftTemplate); setRows([]); setCommitMessage(""); }}>
+            <button className="button secondary" onClick={() => { setFileName("template.gift"); setRawText(giftTemplate); setRows([]); setCommitMessage(""); setImportFeedback(""); }}>
               GIFT template
             </button>
           </div>
         </div>
         <div className="import-layout">
-          <label className="dropzone">
+          <label
+            className={`dropzone${isDraggingImport ? " drag-active" : ""}`}
+            onDragEnter={onDragOverImport}
+            onDragOver={onDragOverImport}
+            onDragLeave={onDragLeaveImport}
+            onDrop={onDropImport}
+          >
             <Icon name="Upload" />
             <strong>Drop or choose CSV, TXT, JSON, or GIFT</strong>
             <span>Selectable text only. Scanned PDFs stay out of v1.</span>
             <input type="file" accept=".csv,.txt,.json,.gift" onChange={(event) => onFileChange(event.target.files?.[0])} />
+            {importFeedback && <span className="dropzone-feedback">{importFeedback}</span>}
           </label>
           <div className="raw-editor">
             <label>
@@ -1482,7 +1622,7 @@ function ImportPreview({ rows }: { rows: ImportRow[] }) {
                 <span className={`status-dot ${row.status}`}>{row.status}</span>
               </td>
               <td>
-                <strong>{row.question || "Untitled question"}</strong>
+                <strong className="multiline-text">{row.question || "Untitled question"}</strong>
                 <span>{row.explanation || "No explanation yet"}</span>
               </td>
               <td>{row.options.length}</td>
@@ -1497,8 +1637,13 @@ function ImportPreview({ rows }: { rows: ImportRow[] }) {
   );
 }
 
+// SECTION: Study and review pages
+// Practice, review, calendar, flashcards, and notebook pages operate on saved questions.
 function PracticePage(props: {
   activeQuiz: StudyQuestion[] | null;
+  activeExamTimer: ActiveExamTimer | null;
+  examSecondsRemaining: number;
+  hideTimedExamFeedback: boolean;
   quizIndex: number;
   answers: Record<string, string>;
   flags: Record<string, boolean>;
@@ -1528,7 +1673,11 @@ function PracticePage(props: {
   const selected = props.answers[question.id];
   const isAnswered = Boolean(selected);
   const isCorrect = selected === question.correctAnswer;
+  const showAnswerFeedback = isAnswered && !props.hideTimedExamFeedback;
   const progress = ((props.quizIndex + 1) / props.activeQuiz.length) * 100;
+  const examProgress = props.activeExamTimer
+    ? Math.max(0, Math.min(100, (props.examSecondsRemaining / props.activeExamTimer.totalSeconds) * 100))
+    : null;
 
   return (
     <section className="quiz-screen">
@@ -1544,21 +1693,28 @@ function PracticePage(props: {
           <button className={props.guesses[question.id] ? "button warning" : "button secondary"} onClick={() => props.onToggleGuess(question.id)}>
             Guessed
           </button>
-          <span className="timer">00:00</span>
+          <span className={props.examSecondsRemaining <= 60 && props.activeExamTimer ? "timer warning" : "timer"}>
+            {props.activeExamTimer ? formatTimer(props.examSecondsRemaining) : "Untimed"}
+          </span>
         </div>
       </div>
       <div className="progress-line">
         <span style={{ width: `${progress}%` }} />
       </div>
+      {examProgress !== null && (
+        <div className="exam-time-line" aria-label="Timed exam remaining time">
+          <span style={{ width: `${examProgress}%` }} />
+        </div>
+      )}
       <article className="question-card">
-        <h3>{question.question}</h3>
+        <h3 className="multiline-text">{question.question}</h3>
         <div className="option-list">
           {question.options.map((option, index) => {
             const label = String.fromCharCode(65 + index);
             const state =
-              isAnswered && label === question.correctAnswer
+              showAnswerFeedback && label === question.correctAnswer
                 ? "correct"
-                : isAnswered && selected === label
+                : showAnswerFeedback && selected === label
                   ? "wrong"
                   : selected === label
                     ? "selected"
@@ -1571,10 +1727,16 @@ function PracticePage(props: {
             );
           })}
         </div>
-        {isAnswered && (
+        {showAnswerFeedback && (
           <div className={isCorrect ? "feedback correct" : "feedback wrong"}>
             <strong>{isCorrect ? "Correct" : `Incorrect. Correct answer: ${question.correctAnswer}`}</strong>
             <p>{question.explanation}</p>
+          </div>
+        )}
+        {isAnswered && props.hideTimedExamFeedback && (
+          <div className="feedback pending">
+            <strong>Answer saved</strong>
+            <p>Feedback is hidden until the timed exam is submitted.</p>
           </div>
         )}
       </article>
@@ -1627,6 +1789,8 @@ function ReviewPage({
   );
 }
 
+// SECTION: Bank management pages
+// Project, bank, folder, and smart-filter views organize question collections.
 function BanksPage({
   activeSmartFilter,
   banks,
@@ -1909,6 +2073,8 @@ function AnalyticsPage({
   );
 }
 
+// SECTION: Supplemental study pages
+// Notebook, calendar, and flashcards expose review queues from saved question history.
 function NotebookPage({
   questions,
   onExportMistakes,
@@ -1936,7 +2102,7 @@ function NotebookPage({
               <strong>{question.topic}</strong>
               <span>{question.timesWrong} misses · last reviewed today</span>
             </div>
-            <p>{question.question}</p>
+            <p className="multiline-text">{question.question}</p>
             <textarea
               value={question.note ?? ""}
               onChange={(event) => onNoteChange(question.id, event.target.value)}
@@ -2047,7 +2213,7 @@ function FlashcardsPage({
           <span className="chip strong">{flashcardIndex + 1} / {questions.length}</span>
         </div>
         <div className="flashcard-face">
-          <h3>{card.question}</h3>
+          <h3 className="multiline-text">{card.question}</h3>
           {revealed ? (
             <div className="flashcard-back">
               <strong>Answer {card.correctAnswer}: {card.options[card.correctAnswer.charCodeAt(0) - 65]}</strong>
@@ -2088,6 +2254,8 @@ function FlashcardsPage({
   );
 }
 
+// SECTION: Creation and tools pages
+// Editor, quality tools, and settings mutate questions or app preferences.
 function EditorPage({
   banks,
   draft,
@@ -2168,7 +2336,7 @@ function EditorPage({
           </div>
         </div>
         <article className="question-preview">
-          <h3>{draft.question}</h3>
+          <h3 className="multiline-text">{draft.question}</h3>
           {[draft.optionA, draft.optionB, draft.optionC, draft.optionD].map((option, index) => (
             <div className={draft.correctAnswer === String.fromCharCode(65 + index) ? "preview-option correct" : "preview-option"} key={`${option}-${index}`}>
               <span>{String.fromCharCode(65 + index)}</span>
@@ -2419,6 +2587,8 @@ function SettingsPage(props: {
   );
 }
 
+// SECTION: Reusable display primitives
+// Small shared controls keep toggles, status pills, accuracy bars, and icons consistent.
 function Toggle({ label, checked, onChange }: { label: string; checked: boolean; onChange: (value: boolean) => void }) {
   return (
     <label className="toggle">
@@ -2449,6 +2619,8 @@ function Accuracy({ value }: { value: number }) {
   );
 }
 
+// SECTION: Derived data helpers
+// These pure helpers transform saved questions and sessions into dashboard-ready models.
 function summarizeQuestions(questions: StudyQuestion[], sessions: SessionSummary[]): AppStats {
   const answered = questions.reduce((sum, question) => sum + question.timesSeen, 0);
   const misses = questions.reduce((sum, question) => sum + question.timesWrong, 0);
@@ -2588,6 +2760,8 @@ function deriveDuplicateCandidates(questions: StudyQuestion[]): DuplicateCandida
   return candidates;
 }
 
+// SECTION: Data mutation helpers
+// Utility functions recalculate aggregates, randomize sessions, and validate editor drafts.
 function recalculateBanks(banks: QuestionBank[], questions: StudyQuestion[]) {
   return banks.map((bank) => {
     const bankQuestions = questions.filter((question) => question.bankId === bank.id);
@@ -2613,6 +2787,13 @@ function formatShortDate(date: Date) {
   return date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
+function formatTimer(totalSeconds: number) {
+  const safeSeconds = Math.max(0, totalSeconds);
+  const minutes = Math.floor(safeSeconds / 60);
+  const seconds = safeSeconds % 60;
+  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+}
+
 function validateEditorDraft(draft: EditorDraft, hasBank: boolean) {
   const issues: string[] = [];
   const options = [draft.optionA, draft.optionB, draft.optionC, draft.optionD].map((option) => option.trim()).filter(Boolean);
@@ -2628,6 +2809,8 @@ function validateEditorDraft(draft: EditorDraft, hasBank: boolean) {
   return issues;
 }
 
+// SECTION: Default state factories
+// Factory functions produce fresh defaults for forms and settings that are persisted later.
 function defaultProjectDraft(): ProjectDraft {
   return {
     name: "",
@@ -2672,6 +2855,8 @@ function defaultExamConfig(): ExamConfig {
   };
 }
 
+// SECTION: Persistence and normalization helpers
+// These helpers protect browser storage, numeric inputs, IDs, and comparable text handling.
 function readDatabaseValue<T>(value: unknown, fallback: T): T {
   return value === undefined ? fallback : (value as T);
 }
@@ -2685,6 +2870,11 @@ function normalizeQuestionCount(value: string) {
   const parsed = Number.parseInt(value, 10);
   if (!Number.isFinite(parsed)) return 1;
   return Math.max(1, Math.min(parsed, 500));
+}
+
+function isSupportedImportFile(fileName: string) {
+  // Keep the accepted extensions in sync with the import dropzone file input.
+  return /\.(csv|txt|json|gift)$/i.test(fileName);
 }
 
 function makeUniqueId(value: string, existingIds: string[]) {
@@ -2711,6 +2901,8 @@ function normalizeComparableText(value: string) {
   return value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 }
 
+// SECTION: Inline icons and page labels
+// Icon paths and page titles keep navigation assets colocated with the app shell.
 function Icon({ name }: { name: string }) {
   const paths: Record<string, string> = {
     Dashboard: "M4 13h7V4H4v9Zm9 7h7V4h-7v16ZM4 20h7v-5H4v5Z",

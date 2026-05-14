@@ -1,5 +1,7 @@
 import type { Difficulty, ImportRow, ParsedQuestion } from "./types";
 
+// SECTION: Text import aliases
+// These aliases let plain-text imports use common labels for answers and metadata.
 const answerAliases: Record<string, string> = {
   ans: "Answer",
   answer: "Answer",
@@ -11,6 +13,8 @@ const answerAliases: Record<string, string> = {
   difficulty: "Difficulty",
 };
 
+// SECTION: Format detection and import dispatch
+// Detects a source format, routes content to the matching parser, then validates every row.
 export function detectFormat(fileName: string, content: string) {
   const lower = fileName.toLowerCase();
   if (lower.endsWith(".gift")) return "GIFT";
@@ -31,6 +35,8 @@ export function parseImport(fileName: string, content: string): ImportRow[] {
   return questions.map((question, index) => validateQuestion(question, `${format}-${index + 1}`));
 }
 
+// SECTION: CSV parser
+// Converts header-based CSV files into normalized parsed questions.
 export function parseCsv(content: string): ParsedQuestion[] {
   const rows = splitCsv(content).filter((row) => row.some(Boolean));
   const [headerRow, ...bodyRows] = rows;
@@ -45,7 +51,7 @@ export function parseCsv(content: string): ParsedQuestion[] {
 
     return {
       id: `csv-${index + 1}`,
-      question: clean(values.question),
+      question: cleanMultiline(values.question),
       options,
       correctAnswer: clean(values.correctanswer || values.answer).toUpperCase(),
       explanation: clean(values.explanation),
@@ -56,6 +62,8 @@ export function parseCsv(content: string): ParsedQuestion[] {
   });
 }
 
+// SECTION: JSON parser
+// Accepts arrays of structured question objects and supports a few common key variants.
 export function parseJson(content: string): ParsedQuestion[] {
   try {
     const raw = JSON.parse(content) as Array<Record<string, unknown>>;
@@ -78,6 +86,8 @@ export function parseJson(content: string): ParsedQuestion[] {
   }
 }
 
+// SECTION: Plain-text parser
+// Splits text blocks into question stems, answer options, and metadata lines.
 export function parseText(content: string): ParsedQuestion[] {
   const blocks = content
     .split(/\n\s*\n(?=\d+\.|::|[A-Z][\w\s-]+:)/)
@@ -123,6 +133,8 @@ export function parseText(content: string): ParsedQuestion[] {
   });
 }
 
+// SECTION: GIFT parser
+// Reads Moodle-style GIFT blocks and maps correct options to A-E answer letters.
 export function parseGift(content: string): ParsedQuestion[] {
   const blocks = content.match(/(?:::.*?::)?[\s\S]*?\{[\s\S]*?\}/g) ?? [];
 
@@ -161,6 +173,8 @@ export function parseGift(content: string): ParsedQuestion[] {
   });
 }
 
+// SECTION: Import validation
+// Classifies parsed rows as valid, warning, or error before they can be committed to a bank.
 export function validateQuestion(question: ParsedQuestion, fallbackId: string): ImportRow {
   const issues: string[] = [];
   const normalizedOptions = question.options.map((option) => clean(option).toLowerCase());
@@ -184,7 +198,7 @@ export function validateQuestion(question: ParsedQuestion, fallbackId: string): 
   return {
     ...question,
     id: question.id || fallbackId,
-    question: clean(question.question),
+    question: cleanMultiline(question.question),
     options: question.options.map(clean),
     correctAnswer: clean(question.correctAnswer).toUpperCase(),
     explanation: clean(question.explanation),
@@ -194,6 +208,8 @@ export function validateQuestion(question: ParsedQuestion, fallbackId: string): 
   };
 }
 
+// SECTION: Normalization helpers
+// Keeps topic casing, difficulty values, CSV cells, and answer indexes consistent.
 export function normalizeTopic(topic: string) {
   const cleaned = clean(topic);
   if (!cleaned) return "";
@@ -225,11 +241,11 @@ function splitCsv(content: string) {
     } else if (char === '"') {
       inQuotes = !inQuotes;
     } else if (char === "," && !inQuotes) {
-      row.push(clean(cell));
+      row.push(cleanCsvCell(cell));
       cell = "";
     } else if ((char === "\n" || char === "\r") && !inQuotes) {
       if (char === "\r" && next === "\n") index += 1;
-      row.push(clean(cell));
+      row.push(cleanCsvCell(cell));
       rows.push(row);
       row = [];
       cell = "";
@@ -238,7 +254,7 @@ function splitCsv(content: string) {
     }
   }
 
-  row.push(clean(cell));
+  row.push(cleanCsvCell(cell));
   rows.push(row);
   return rows;
 }
@@ -253,4 +269,19 @@ function normalizeKey(value: string) {
 
 function clean(value: string) {
   return value.replace(/\s+/g, " ").trim();
+}
+
+function cleanCsvCell(value: string) {
+  return value.trim();
+}
+
+function cleanMultiline(value: string) {
+  return value
+    .replace(/\\r\\n|\\n|\\r/g, "\n")
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((line) => clean(line))
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 }

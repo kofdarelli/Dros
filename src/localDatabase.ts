@@ -1,9 +1,13 @@
+// SECTION: IndexedDB configuration
+// A single object store holds named slices of app state for the local browser origin.
 const databaseName = "studyvault-local-database";
 const databaseVersion = 1;
 const storeName = "app-state";
 
 type StoredValueMap = Record<string, unknown>;
 
+// SECTION: Public persistence API
+// App code uses these functions without caring whether IndexedDB or localStorage is active.
 export async function loadStoredValues(keys: Record<string, string>) {
   const values: StoredValueMap = {};
   const database = await openDatabase().catch(() => undefined);
@@ -47,6 +51,8 @@ export async function saveStoredValue<T>(key: string, value: T) {
   database.close();
 }
 
+// SECTION: IndexedDB helpers
+// These small wrappers open the database and read/write individual persisted values.
 function openDatabase() {
   return new Promise<IDBDatabase>((resolve, reject) => {
     if (typeof indexedDB === "undefined") {
@@ -90,6 +96,8 @@ function setValue<T>(database: IDBDatabase, key: string, value: T) {
   });
 }
 
+// SECTION: localStorage fallback
+// Keeps the app usable in browsers where IndexedDB is unavailable or blocked.
 function readLegacyLocalStorageValue(key: string) {
   if (typeof window === "undefined") return undefined;
 

@@ -1,7 +1,11 @@
+// SECTION: Shared domain types
+// These types describe the persisted question-bank data used across the app.
 export type Difficulty = "Easy" | "Medium" | "Hard";
 
 export type ImportStatus = "valid" | "warning" | "error";
 
+// SECTION: Question import models
+// ParsedQuestion is raw parser output; ImportRow adds validation status and issues.
 export type ParsedQuestion = {
   id: string;
   title?: string;
@@ -20,6 +24,8 @@ export type ImportRow = ParsedQuestion & {
   issues: string[];
 };
 
+// SECTION: Organization models
+// Course projects group banks, and banks aggregate question counts and study metrics.
 export type QuestionBank = {
   id: string;
   projectId: string;
@@ -49,6 +55,8 @@ export type WeakTopic = {
   status: "Weak" | "Slow" | "Stable" | "Strong";
 };
 
+// SECTION: Study question model
+// StudyQuestion extends parsed content with practice history, scheduling, and notes.
 export type StudyQuestion = ParsedQuestion & {
   bankId: string;
   timesWrong: number;

@@ -1,5 +1,7 @@
 import type { CourseProject, QuestionBank, StudyQuestion, WeakTopic } from "./types";
 
+// SECTION: Seed collections
+// Empty seed arrays let the app start clean while preserving the shape expected by each page.
 export const courseProjects: CourseProject[] = [];
 
 export const banks: QuestionBank[] = [];
@@ -18,6 +20,8 @@ export const versionHistory: Array<{ version: string; change: string; author: st
 
 export const shareTargets: Array<{ group: string; access: string; decks: number }> = [];
 
+// SECTION: Export and import templates
+// Static labels and examples power the import page and tools page without remote services.
 export const exportFormats = [
   { name: "Mistakes CSV", detail: "Wrong answers, notes, topics, review dates" },
   { name: "Printable quiz", detail: "Question sheet and separate answer key" },
