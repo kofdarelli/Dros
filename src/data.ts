@@ -36,3 +36,23 @@ export const studyQuestions: StudyQuestion[] = [];
 export const csvTemplate = "question,option_a,option_b,option_c,option_d,correct_answer,explanation,topic,difficulty";
 
 export const giftTemplate = "::Sample question::What is the correct answer? {\n=Correct option\n~Incorrect option\n~Another incorrect option\n#### Explanation goes here.\n}";
+
+export const aiPromptTemplate = [
+  "Create multiple-choice study questions from the source material I paste below.",
+  "Return only CSV text. Do not wrap it in Markdown and do not add commentary.",
+  "",
+  "Use this exact header:",
+  "question,option_a,option_b,option_c,option_d,correct_answer,explanation,topic,difficulty",
+  "",
+  "Rules:",
+  "- One row per question.",
+  "- Include exactly four answer options per row.",
+  "- correct_answer must be A, B, C, or D.",
+  "- difficulty must be Easy, Medium, or Hard.",
+  "- topic should be a short course topic.",
+  "- explanation should briefly explain why the correct answer is right.",
+  "- Quote any field that contains commas, quotes, or line breaks.",
+  "",
+  "Source material:",
+  "[paste notes, lecture text, or textbook excerpts here]",
+].join("\n");

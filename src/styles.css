@@ -930,6 +930,44 @@ td span {
   gap: 16px;
 }
 
+.ai-prompt-panel {
+  display: grid;
+  gap: 12px;
+  margin-bottom: 16px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #f8fbfa;
+}
+
+.ai-prompt-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.ai-prompt-heading h3 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.ai-prompt-text {
+  max-height: 260px;
+  overflow: auto;
+  margin: 0;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #ffffff;
+  color: var(--ink);
+  font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .import-commit {
   display: grid;
   grid-template-columns: minmax(220px, 1fr) auto auto;
@@ -1268,6 +1306,7 @@ td span {
 .theme-dark .metric-card,
 .theme-dark .empty-state,
 .theme-dark .quiz-screen,
+.theme-dark .ai-prompt-panel,
 .theme-dark .import-commit,
 .theme-dark .calendar-day,
 .theme-dark .flashcard {
@@ -1291,6 +1330,7 @@ td span {
 }
 
 .theme-dark .search-box,
+.theme-dark .ai-prompt-text,
 .theme-dark .dropzone,
 .theme-dark input,
 .theme-dark select,

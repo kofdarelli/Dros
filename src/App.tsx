@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type DragEvent } from "react";
 import {
   banks as initialBanks,
+  aiPromptTemplate,
   courseProjects as initialCourseProjects,
   exportFormats,
   csvTemplate,
@@ -508,8 +509,9 @@ function App() {
       return;
     }
     setQuizMode(modeOverride);
-    const ordered = randomizeOptions ? shuffleItems(candidates) : candidates;
-    setActiveQuiz(ordered.slice(0, Math.max(1, Math.min(questionCount, ordered.length))));
+    const ordered = shuffleItems(candidates);
+    const selected = ordered.slice(0, Math.max(1, Math.min(questionCount, ordered.length)));
+    setActiveQuiz(prepareSessionQuestions(selected, randomizeOptions, preserveAllAbove));
     setQuizIndex(0);
     if (modeOverride === "Timed Exam") {
       startExamTimer(examConfig.timeLimit);
@@ -578,6 +580,8 @@ function App() {
 
   const answerQuestion = (questionId: string, answer: string) => {
     const wasAnswered = Boolean(answers[questionId]);
+    const sessionQuestion = activeQuiz?.find((question) => question.id === questionId);
+    const correctAnswer = sessionQuestion?.correctAnswer;
     setAnswers((current) => ({ ...current, [questionId]: answer }));
     if (wasAnswered) return;
 
@@ -587,8 +591,8 @@ function App() {
           ? {
               ...question,
               timesSeen: question.timesSeen + 1,
-              timesWrong: question.timesWrong + (answer === question.correctAnswer ? 0 : 1),
-              dueToday: answer !== question.correctAnswer,
+              timesWrong: question.timesWrong + (answer === (correctAnswer ?? question.correctAnswer) ? 0 : 1),
+              dueToday: answer !== (correctAnswer ?? question.correctAnswer),
               guessed: guesses[questionId] ?? question.guessed,
               lastReviewedAt: new Date().toISOString(),
             }
@@ -604,6 +608,68 @@ function App() {
       current.map((question) => (question.id === questionId ? { ...question, guessed: nextValue } : question)),
     );
   };
+
+  useEffect(() => {
+    const handleShortcut = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey || isEditableShortcutTarget(event.target)) return;
+      const key = event.key.toLowerCase();
+
+      if (activePage === "Practice" && activeQuiz) {
+        const question = activeQuiz[quizIndex];
+        if (!question) return;
+
+        if (/^[a-e]$/.test(key)) {
+          const optionIndex = key.charCodeAt(0) - 97;
+          if (optionIndex < question.options.length) {
+            event.preventDefault();
+            answerQuestion(question.id, key.toUpperCase());
+          }
+          return;
+        }
+
+        if (key === "f") {
+          event.preventDefault();
+          setFlags((current) => ({ ...current, [question.id]: !current[question.id] }));
+          return;
+        }
+
+        if (key === "g") {
+          event.preventDefault();
+          toggleGuess(question.id);
+          return;
+        }
+
+        if (key === "enter") {
+          event.preventDefault();
+          if (quizIndex >= activeQuiz.length - 1) {
+            endQuiz();
+          } else {
+            setQuizIndex((index) => Math.min(index + 1, activeQuiz.length - 1));
+          }
+        }
+      }
+
+      if (activePage === "Flashcards" && questionList.length) {
+        if (key === " ") {
+          event.preventDefault();
+          setFlashcardRevealed((value) => !value);
+        }
+        if (key === "enter" || key === "arrowright") {
+          event.preventDefault();
+          setFlashcardIndex((index) => (index + 1) % questionList.length);
+          setFlashcardRevealed(false);
+        }
+        if (key === "arrowleft") {
+          event.preventDefault();
+          setFlashcardIndex((index) => (index - 1 + questionList.length) % questionList.length);
+          setFlashcardRevealed(false);
+        }
+      }
+    };
+
+    window.addEventListener("keydown", handleShortcut);
+    return () => window.removeEventListener("keydown", handleShortcut);
+  }, [activePage, activeQuiz, answerQuestion, endQuiz, questionList.length, quizIndex, toggleGuess]);
 
   const markFlashcardOutcome = (questionId: string, outcome: "known" | "guessed" | "missed" | "favorite") => {
     updateQuestionsAndBanks((current) =>
@@ -681,6 +747,55 @@ function App() {
 
   const prepareExport = (message: string) => setExportMessage(message);
 
+  const downloadExportFormat = (formatName: string) => {
+    const currentQuestions = filteredQuestions.length ? filteredQuestions : questionList;
+
+    if (!currentQuestions.length && formatName !== "Question bank JSON") {
+      setExportMessage("No questions match the current filters for export.");
+      return;
+    }
+
+    if (formatName === "Mistakes CSV") {
+      const mistakeQuestions = currentQuestions.filter((question) => question.timesWrong > 0);
+      if (!mistakeQuestions.length) {
+        setExportMessage("No mistakes match the current filters.");
+        return;
+      }
+
+      downloadTextFile("dros-mistakes.csv", buildMistakesCsv(mistakeQuestions), "text/csv");
+      setExportMessage(`${mistakeQuestions.length} mistake${mistakeQuestions.length === 1 ? "" : "s"} downloaded as CSV.`);
+      return;
+    }
+
+    if (formatName === "Printable quiz") {
+      const selected = currentQuestions.slice(0, Math.min(questionCount, currentQuestions.length));
+      downloadTextFile("dros-printable-quiz.txt", buildPrintableQuiz(selected), "text/plain");
+      setExportMessage(`${selected.length} question printable quiz downloaded.`);
+      return;
+    }
+
+    if (formatName === "Moodle GIFT") {
+      downloadTextFile("dros-question-bank.gift", buildGiftExport(currentQuestions), "text/plain");
+      setExportMessage(`${currentQuestions.length} question${currentQuestions.length === 1 ? "" : "s"} downloaded in Moodle GIFT format.`);
+      return;
+    }
+
+    if (formatName === "Question bank JSON") {
+      const backup = buildQuestionBankBackup({
+        banks: bankList,
+        courseProjects: courseProjectList,
+        questions: questionList,
+        sessionHistory,
+        versionHistory,
+      });
+      downloadTextFile("dros-question-bank-backup.json", backup, "application/json");
+      setExportMessage(`Full local backup downloaded with ${questionList.length} question${questionList.length === 1 ? "" : "s"}.`);
+      return;
+    }
+
+    setExportMessage(`${formatName} is not available for download yet.`);
+  };
+
   const inviteShareGroup = () => {
     setShareTargets((current) => [
       ...current,
@@ -712,7 +827,7 @@ function App() {
       return;
     }
     setQuizMode("Timed Exam");
-    setActiveQuiz(selected);
+    setActiveQuiz(prepareSessionQuestions(selected, examConfig.randomizeOptions, preserveAllAbove));
     setQuizIndex(0);
     startExamTimer(examConfig.timeLimit);
     setAnswers({});
@@ -913,7 +1028,7 @@ function App() {
             onExamConfigChange={setExamConfig}
             onInviteGroup={inviteShareGroup}
             onMergeDuplicate={mergeDuplicate}
-            onPrepareExport={setExportMessage}
+            onExportFormat={downloadExportFormat}
           />
         )}
         {activePage === "Settings" && (
@@ -1430,6 +1545,7 @@ function ImportPage({
   const [rawText, setRawText] = useState("");
   const [fileName, setFileName] = useState("");
   const [commitMessage, setCommitMessage] = useState("");
+  const [promptCopyMessage, setPromptCopyMessage] = useState("");
   // Tracks import status messages shown inside the upload dropzone.
   const [importFeedback, setImportFeedback] = useState("");
   // Drives the highlighted dropzone state while a file or text is dragged over it.
@@ -1512,7 +1628,55 @@ function ImportPage({
     }
 
     const added = onCommitToBank(targetBank.id);
-    setCommitMessage(added ? `${added} questions added to ${targetBank.name}.` : "No importable questions to add.");
+    if (!added) {
+      setCommitMessage("No importable questions to add.");
+      return;
+    }
+
+    setRows([]);
+    setRawText("");
+    setFileName("");
+    setImportFeedback("Import committed. Drop another file to add more.");
+    setCommitMessage(`${added} questions added to ${targetBank.name}.`);
+  };
+
+  const selectAiPromptText = () => {
+    const promptText = document.querySelector<HTMLElement>(".ai-prompt-text");
+    if (!promptText || !window.getSelection) {
+      return false;
+    }
+
+    const range = document.createRange();
+    range.selectNodeContents(promptText);
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+    return true;
+  };
+
+  const copyAiPrompt = () => {
+    const copySelectedPrompt = () => {
+      if (!selectAiPromptText()) {
+        setPromptCopyMessage("Copy unavailable; select the prompt text.");
+        return;
+      }
+
+      setPromptCopyMessage(document.execCommand("copy") ? "Prompt copied." : "Prompt selected.");
+    };
+
+    if (!navigator.clipboard?.writeText) {
+      copySelectedPrompt();
+      return;
+    }
+
+    navigator.clipboard.writeText(aiPromptTemplate).then(
+      () => setPromptCopyMessage("Prompt copied."),
+      copySelectedPrompt,
+    );
+  };
+
+  const selectAiPrompt = () => {
+    setPromptCopyMessage(selectAiPromptText() ? "Prompt selected." : "Copy unavailable; select the prompt text.");
   };
 
   return (
@@ -1531,6 +1695,24 @@ function ImportPage({
               GIFT template
             </button>
           </div>
+        </div>
+        <div className="ai-prompt-panel" aria-label="AI prompt suggestion">
+          <div className="ai-prompt-heading">
+            <div>
+              <p className="section-label">AI prompt</p>
+              <h3>Ask for importer-ready CSV</h3>
+            </div>
+            <div className="template-actions">
+              <button className="button secondary" onClick={selectAiPrompt}>
+                Select text
+              </button>
+              <button className="button secondary" onClick={copyAiPrompt}>
+                Copy prompt
+              </button>
+            </div>
+          </div>
+          <pre className="ai-prompt-text">{aiPromptTemplate}</pre>
+          {promptCopyMessage && <p className="rule-note" aria-live="polite">{promptCopyMessage}</p>}
         </div>
         <div className="import-layout">
           <label
@@ -2375,9 +2557,9 @@ function ToolsPage({
   onBuildExam,
   onDismissDuplicate,
   onExamConfigChange,
+  onExportFormat,
   onInviteGroup,
   onMergeDuplicate,
-  onPrepareExport,
 }: {
   duplicateCandidates: DuplicateCandidate[];
   examConfig: ExamConfig;
@@ -2388,9 +2570,9 @@ function ToolsPage({
   onBuildExam: () => void;
   onDismissDuplicate: (candidateId: string) => void;
   onExamConfigChange: (config: ExamConfig | ((current: ExamConfig) => ExamConfig)) => void;
+  onExportFormat: (formatName: string) => void;
   onInviteGroup: () => void;
   onMergeDuplicate: (candidate: DuplicateCandidate) => void;
-  onPrepareExport: (message: string) => void;
 }) {
   const updateExamConfig = <K extends keyof ExamConfig>(key: K, value: ExamConfig[K]) => {
     onExamConfigChange((current) => ({ ...current, [key]: value }));
@@ -2431,7 +2613,7 @@ function ToolsPage({
         </div>
         <div className="tool-list">
           {exportFormats.map((format) => (
-            <button key={format.name} className="tool-row" onClick={() => onPrepareExport(`${format.name} prepared from current filters.`)}>
+            <button key={format.name} className="tool-row" onClick={() => onExportFormat(format.name)}>
               <strong>{format.name}</strong>
               <span>{format.detail}</span>
             </button>
@@ -2783,6 +2965,40 @@ function shuffleItems<T>(items: T[]) {
   return [...items].sort(() => Math.random() - 0.5);
 }
 
+function prepareSessionQuestions(questions: StudyQuestion[], randomizeAnswerOptions: boolean, preservePinnedAnswers: boolean) {
+  if (!randomizeAnswerOptions) return questions;
+  return questions.map((question) => shuffleQuestionOptions(question, preservePinnedAnswers));
+}
+
+function shuffleQuestionOptions(question: StudyQuestion, preservePinnedAnswers: boolean): StudyQuestion {
+  const correctIndex = answerLetterToIndex(question.correctAnswer);
+  if (correctIndex < 0 || correctIndex >= question.options.length) return question;
+
+  const indexedOptions = question.options.map((option, index) => ({ option, index }));
+  const movableOptions: typeof indexedOptions = [];
+  const pinnedOptions: typeof indexedOptions = [];
+
+  indexedOptions.forEach((item) => {
+    if (preservePinnedAnswers && isPinnedAnswerOption(item.option)) pinnedOptions.push(item);
+    else movableOptions.push(item);
+  });
+
+  const shuffledOptions = [...shuffleItems(movableOptions), ...pinnedOptions];
+  const nextCorrectIndex = shuffledOptions.findIndex((item) => item.index === correctIndex);
+  if (nextCorrectIndex < 0) return question;
+
+  return {
+    ...question,
+    options: shuffledOptions.map((item) => item.option),
+    correctAnswer: String.fromCharCode(65 + nextCorrectIndex),
+  };
+}
+
+function isPinnedAnswerOption(option: string) {
+  const normalized = option.toLowerCase().replace(/[^a-z]+/g, " ").trim();
+  return /^(all|none) of (the )?above$/.test(normalized) || normalized === "all of these" || normalized === "none of these";
+}
+
 function formatShortDate(date: Date) {
   return date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
@@ -2807,6 +3023,111 @@ function validateEditorDraft(draft: EditorDraft, hasBank: boolean) {
   if (!draft.topic.trim()) issues.push("Topic is missing");
 
   return issues;
+}
+
+function answerLetterToIndex(answer: string) {
+  return answer.toUpperCase().charCodeAt(0) - 65;
+}
+
+function buildMistakesCsv(questions: StudyQuestion[]) {
+  return buildCsv([
+    ["topic", "difficulty", "question", "correct_answer", "correct_option", "explanation", "times_wrong", "note", "tags"],
+    ...questions.map((question) => {
+      const correctOption = question.options[answerLetterToIndex(question.correctAnswer)] ?? "";
+      return [
+        question.topic,
+        question.difficulty,
+        question.question,
+        question.correctAnswer,
+        correctOption,
+        question.explanation,
+        String(question.timesWrong),
+        question.note ?? "",
+        question.tags?.join("; ") ?? "",
+      ];
+    }),
+  ]);
+}
+
+function buildPrintableQuiz(questions: StudyQuestion[]) {
+  const questionSheet = questions
+    .map((question, questionIndex) => {
+      const options = question.options
+        .map((option, optionIndex) => `   ${String.fromCharCode(65 + optionIndex)}. ${option}`)
+        .join("\n");
+      return `${questionIndex + 1}. ${question.question}\n${options}`;
+    })
+    .join("\n\n");
+  const answerKey = questions
+    .map((question, index) => {
+      const correctOption = question.options[answerLetterToIndex(question.correctAnswer)] ?? "";
+      return `${index + 1}. ${question.correctAnswer} - ${correctOption}\n   ${question.explanation}`;
+    })
+    .join("\n\n");
+
+  return `Dros printable quiz\nGenerated ${new Date().toLocaleString()}\n\nQuestions\n\n${questionSheet}\n\nAnswer key\n\n${answerKey}\n`;
+}
+
+function buildGiftExport(questions: StudyQuestion[]) {
+  return questions
+    .map((question, questionIndex) => {
+      const title = giftSafeText(question.title || `${question.topic || "Question"} ${questionIndex + 1}`);
+      const options = question.options
+        .map((option, optionIndex) => {
+          const prefix = question.correctAnswer === String.fromCharCode(65 + optionIndex) ? "=" : "~";
+          return `${prefix}${giftSafeText(option)}`;
+        })
+        .join("\n");
+      const explanation = question.explanation ? `\n####${giftSafeText(question.explanation)}` : "";
+      return `::${title}::${giftSafeText(question.question)} {\n${options}${explanation}\n}`;
+    })
+    .join("\n\n");
+}
+
+function buildQuestionBankBackup(data: {
+  banks: QuestionBank[];
+  courseProjects: CourseProject[];
+  questions: StudyQuestion[];
+  sessionHistory: SessionSummary[];
+  versionHistory: VersionEntry[];
+}) {
+  return JSON.stringify(
+    {
+      exportedAt: new Date().toISOString(),
+      app: "Dros",
+      version: 1,
+      ...data,
+    },
+    null,
+    2,
+  );
+}
+
+function buildCsv(rows: string[][]) {
+  return rows.map((row) => row.map(formatCsvValue).join(",")).join("\n");
+}
+
+function formatCsvValue(value: string) {
+  if (/[",\n\r]/.test(value)) return `"${value.replace(/"/g, '""')}"`;
+  return value;
+}
+
+function giftSafeText(value: string) {
+  return value.replace(/[{}]/g, "").trim();
+}
+
+function downloadTextFile(fileName: string, content: string, type: string) {
+  if (typeof document === "undefined") return;
+
+  const blob = new Blob([content], { type });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = fileName;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
 // SECTION: Default state factories
@@ -2870,6 +3191,11 @@ function normalizeQuestionCount(value: string) {
   const parsed = Number.parseInt(value, 10);
   if (!Number.isFinite(parsed)) return 1;
   return Math.max(1, Math.min(parsed, 500));
+}
+
+function isEditableShortcutTarget(target: EventTarget | null) {
+  if (!(target instanceof HTMLElement)) return false;
+  return target.isContentEditable || ["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName);
 }
 
 function isSupportedImportFile(fileName: string) {
