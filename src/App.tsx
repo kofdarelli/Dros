@@ -1269,9 +1269,14 @@ function QuizBuilder(props: {
         </div>
         <span className="chip strong">Priority score on</span>
       </div>
-      <div className="segmented" role="tablist" aria-label="Quiz mode">
+      <div className="segmented" role="group" aria-label="Quiz mode">
         {(["Practice", "Timed Exam", "Weakness", "Due Review"] as QuizMode[]).map((mode) => (
-          <button key={mode} className={props.quizMode === mode ? "selected" : ""} onClick={() => props.onQuizModeChange(mode)}>
+          <button
+            key={mode}
+            aria-pressed={props.quizMode === mode}
+            className={props.quizMode === mode ? "selected" : ""}
+            onClick={() => props.onQuizModeChange(mode)}
+          >
             {mode}
           </button>
         ))}
@@ -1454,8 +1459,8 @@ function BankTable({
         </div>
         <button className="button secondary" onClick={onCreateBank}>New bank</button>
       </div>
-      <div className="table-wrap">
-        <table>
+      <div className="table-wrap" role="region" aria-label="Question banks" tabIndex={0}>
+        <table className={compact ? "compact-table" : undefined}>
           <thead>
             <tr>
               <th>Name</th>
@@ -1509,7 +1514,7 @@ function RecentScores({ sessions }: { sessions: SessionSummary[] }) {
         </div>
         <strong className="score-value">{latestScore}%</strong>
       </div>
-      <div className="spark-bars" aria-label="Recent scores">
+      <div className="spark-bars" role="img" aria-label="Recent scores">
         {scores.map((score, index) => (
           <span key={`${score}-${index}`} style={{ height: `${score}%` }} />
         ))}
@@ -1785,7 +1790,7 @@ function ImportPage({
 
 function ImportPreview({ rows }: { rows: ImportRow[] }) {
   return (
-    <div className="table-wrap">
+    <div className="table-wrap" role="region" aria-label="Import preview" tabIndex={0}>
       <table>
         <thead>
           <tr>
