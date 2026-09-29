@@ -71,29 +71,21 @@ npm run preview
 
 The preview server runs on `127.0.0.1` and prints the exact URL in the terminal.
 
-## Importing Questions
+## First Visit and Adding Questions
 
-Open the `Import` page in the app. You can:
+On first visit, Dros asks whether you know how it works. Choose the hands-on walkthrough or explore independently. The sidebar's **How Dros works** action opens the guide again. Close a spotlight or press Escape to pause; use **Resume walkthrough** to continue. Your preference and unfinished setup are saved in this browser.
 
-- Choose a file with the file picker.
-- Drag and drop a supported file onto the import dropzone.
-- Paste raw import text into the editor and click `Clean & validate`.
-- Start from the built-in CSV or GIFT templates.
+The main navigation is Home, Add questions, My banks, Practice, Review, and Progress. Notebook, Calendar, Flashcards, Editor, exports, and Settings live under **More tools**.
 
-Supported import formats:
+**Add questions** keeps setup in one continuous flow:
 
-- `.csv`
-- `.txt`
-- `.json`
-- `.gift`
+1. Copy the prompt for use with your notes in an external AI tool, or skip this step if you already have questions.
+2. Create a named bank or choose an existing one. Organizing into a course is optional.
+3. Paste questions or drop/select a CSV, TXT, JSON, or GIFT file. A labeled two-question sample is available.
+4. Validate, inspect answers and explanations, fix errors, and explicitly save the questions.
+5. Start practicing the bank you just filled.
 
-The importer validates each question before it can be added to a bank. Rows can be marked as:
-
-- `valid`
-- `warning`
-- `error`
-
-Rows with errors are not added to a bank.
+The Driver.js guide advances when these real actions succeed, then asks you to answer a question and read its explanation. It does not automatically create banks or import samples. Clipboard failures offer a manual-copy fallback. Invalid and empty imports cannot be saved. After saving, reloading the page does not repeat the import.
 
 ## CSV Format
 
@@ -177,6 +169,8 @@ src/
 Important files:
 
 - `src/App.tsx` contains the main app UI and workflows.
+- `src/QuestionSetup.tsx` contains the continuous question setup workflow.
+- `src/onboarding.tsx` contains the first-visit dialog and action-driven Driver.js spotlight.
 - `src/importers.ts` contains CSV, TXT, JSON, and GIFT parsing.
 - `src/localDatabase.ts` handles local browser persistence.
 - `src/styles.css` contains the app styling.

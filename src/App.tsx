@@ -1,14 +1,12 @@
-import { useEffect, useMemo, useState, type DragEvent } from "react";
+import { QuestionSetup } from "./QuestionSetup";
+import { Welcome, readLocal, writeLocal, guideKey, useSpotlight, type GuideStatus } from "./onboarding";
+import { useEffect, useMemo, useState } from "react";
 import {
   banks as initialBanks,
-  aiPromptTemplate,
   courseProjects as initialCourseProjects,
   exportFormats,
-  csvTemplate,
-  giftTemplate,
   studyQuestions as initialStudyQuestions,
 } from "./data";
-import { parseImport } from "./importers";
 import { loadStoredValues, saveStoredValue } from "./localDatabase";
 import type { CourseProject, Difficulty, ImportRow, QuestionBank, StudyQuestion } from "./types";
 
@@ -185,6 +183,20 @@ function App() {
   // SECTION: Root app state
   // These values represent the local study database and the active UI controls.
   const [activePage, setActivePage] = useState<Page>(() => getInitialPage());
+  const [guideStatus, setGuideStatus] = useState<GuideStatus>(() => readLocal(guideKey, "new"));
+  const [setupKey, setSetupKey] = useState(0);
+  const [guidePractice, setGuidePractice] = useState(false);
+  const [guideFinished, setGuideFinished] = useState(false);
+  const chooseGuide = (status: GuideStatus) => {
+    setGuideStatus(status);
+    writeLocal(guideKey, status);
+    if (status === "active") {
+      if (guidePractice && activeQuiz) { setActivePage("Practice"); return; }
+      if (guideStatus === "completed") { writeLocal("dros:question-setup:v1", null); setSetupKey(value => value + 1); }
+      setActivePage("Import"); setGuidePractice(false); setGuideFinished(false);
+    }
+  };
+  useEffect(() => { if (guideStatus === "active") setActivePage("Import"); }, []);
   const [databaseLoaded, setDatabaseLoaded] = useState(false);
   const [bankList, setBankList] = useState<QuestionBank[]>(initialBanks);
   const [courseProjectList, setCourseProjectList] = useState<CourseProject[]>(initialCourseProjects);
@@ -379,8 +391,10 @@ function App() {
   };
 
   const openBankCreator = () => {
-    setBankCreatorOpen(true);
-    setActivePage("Banks");
+    const draft = readLocal<Record<string, unknown>>("dros:question-setup:v1", {});
+    writeLocal("dros:question-setup:v1", { text: "", file: "", added: 0, ...draft, step: 1, name: "", bankId: "" });
+    setSetupKey(value => value + 1);
+    setActivePage("Import");
   };
 
   const createProject = (draft: ProjectDraft) => {
@@ -424,15 +438,33 @@ function App() {
     setSelectedProjectId(draft.projectId);
     setSelectedBank(id);
     setBankCreatorOpen(false);
+    return id;
+  };
+
+  const createSetupBank = (name: string, projectId: string) => {
+    let targetProject = projectId || courseProjectList.find(project => project.name === "My study banks")?.id;
+    if (!targetProject) targetProject = createProject({ name: "My study banks", courseCode: "Personal", term: "" });
+    return createBank({ name, projectId: targetProject, description: "", source: "Import" }) || "";
+  };
+
+  const startBankPractice = (bankId: string) => {
+    const questions = questionList.filter(question => question.bankId === bankId).slice(0, 20);
+    if (!questions.length) return;
+    setSelectedBank(bankId);
+    setQuizMode("Practice");
+    setActiveQuiz(prepareSessionQuestions(questions, randomizeOptions, preserveAllAbove));
+    setQuizIndex(0); setAnswers({}); setFlags({}); setGuesses({}); clearExamTimer();
+    setGuidePractice(guideStatus === "active");
+    setActivePage("Practice");
   };
 
   // SECTION: Import actions
   // Commits validated import rows into a selected bank and updates bank counts.
-  const addImportedQuestionsToBank = (bankId: string) => {
+  const addImportedQuestionsToBank = (bankId: string, rows: ImportRow[] = importRows) => {
     const bank = bankList.find((item) => item.id === bankId);
     if (!bank) return 0;
 
-    const importableRows = importRows.filter((row) => row.status !== "error");
+    const importableRows = rows.filter((row) => row.status !== "error");
     if (!importableRows.length) return 0;
 
     const importedQuestions: StudyQuestion[] = importableRows.map((row, index) => ({
@@ -639,7 +671,7 @@ function App() {
           return;
         }
 
-        if (key === "enter") {
+        if (key === "enter" && !(guideStatus === "active" && guidePractice)) {
           event.preventDefault();
           if (quizIndex >= activeQuiz.length - 1) {
             endQuiz();
@@ -869,19 +901,28 @@ function App() {
     }
   };
 
+  const guideAnswered = guidePractice && Boolean(activeQuiz && answers[activeQuiz[0]?.id]);
+  useSpotlight(guideStatus === "active" && guidePractice && activePage === "Practice",
+    guideAnswered ? "#guide-feedback" : ".question-card",
+    guideAnswered ? "06 · Learn from the answer" : "06 · Your turn to answer",
+    guideAnswered ? "Read the explanation below. Then finish the guide to save your session and discover where to review." : "Choose an answer to this real question. Correct or incorrect, the explanation helps you learn. You can also use the A–D keys.",
+    () => chooseGuide("paused"));
+
   // SECTION: Page routing
   // Renders one top-level page at a time while sharing root state through props.
   return (
     <div className={darkMode ? "app-shell theme-dark" : "app-shell"}>
-      <Sidebar activePage={activePage} stats={appStats} onNavigate={setActivePage} />
+      <Sidebar activePage={activePage} stats={appStats} onGuide={() => chooseGuide("active")} guideStatus={guideStatus} onNavigate={(page) => { if (guideStatus === "active") chooseGuide("paused"); setActivePage(page); }} />
       <main className="workspace">
         <TopBar
           activePage={activePage}
           searchTerm={searchTerm}
-          onQuickPractice={() => startQuiz()}
+          onQuickPractice={() => { if (guideStatus === "active") chooseGuide("paused"); startQuiz(); }}
           onSearchChange={setSearchTerm}
-          onTemplates={() => setActivePage("Import")}
+          onTemplates={() => { if (guideStatus === "active") chooseGuide("paused"); setActivePage("Import"); }}
         />
+        {guideStatus === "paused" && <div className="guide-banner"><span>Your walkthrough is paused. Your work is saved.</span><button className="button secondary" onClick={() => chooseGuide("active")}>Resume walkthrough</button></div>}
+        {guideFinished && <section className="guide-banner" role="status"><div><strong>You’ve learned the Dros loop.</strong><p>Your bank is in My banks. Missed questions go to Review; session results are in Progress. Come back for a short practice session whenever you’re ready.</p></div><button className="button secondary" onClick={() => { setGuideFinished(false); setActivePage("Review"); }}>Open review</button><button className="text-button" onClick={() => setGuideFinished(false)}>Dismiss</button></section>}
         {activePage === "Dashboard" && (
           <Dashboard
             stats={appStats}
@@ -916,16 +957,9 @@ function App() {
           />
         )}
         {activePage === "Import" && (
-          <ImportPage
-            banks={bankList}
-            rows={importRows}
-            selectedBank={selectedBank}
-            setRows={setImportRows}
-            summary={importSummary}
-            onBankChange={setSelectedBank}
-            onCommitToBank={addImportedQuestionsToBank}
-            onCreateBank={openBankCreator}
-          />
+          <QuestionSetup key={setupKey} banks={bankList} projects={courseProjectList} guided={guideStatus === "active"}
+            onPause={() => chooseGuide("paused")} onCreate={createSetupBank}
+            onSave={addImportedQuestionsToBank} onStudy={startBankPractice} />
         )}
         {activePage === "Banks" && (
           <BanksPage
@@ -937,7 +971,7 @@ function App() {
             selectedProjectId={selectedProjectId}
             smartFilters={smartFilterList}
             onCreateBank={createBank}
-            onCreateBankOpenChange={setBankCreatorOpen}
+            onCreateBankOpenChange={(open) => open ? openBankCreator() : setBankCreatorOpen(false)}
             onCreateProject={createProject}
             onBankAction={prepareExport}
             onProjectChange={changeSelectedProject}
@@ -946,6 +980,8 @@ function App() {
         )}
         {activePage === "Practice" && (
           <PracticePage
+            hasQuestions={questionList.length > 0}
+            onAddQuestions={() => setActivePage("Import")}
             activeQuiz={activeQuiz}
             activeExamTimer={activeExamTimer}
             examSecondsRemaining={examSecondsRemaining}
@@ -955,6 +991,8 @@ function App() {
             flags={flags}
             guesses={guesses}
             onAnswer={answerQuestion}
+            guideAnswered={guideStatus === "active" && guideAnswered}
+            onFinishGuide={() => { endQuiz(); chooseGuide("completed"); setGuidePractice(false); setGuideFinished(true); }}
             onToggleFlag={(questionId) => setFlags((current) => ({ ...current, [questionId]: !current[questionId] }))}
             onToggleGuess={toggleGuess}
             onNext={() => setQuizIndex((index) => Math.min(index + 1, (activeQuiz?.length ?? 1) - 1))}
@@ -1048,33 +1086,38 @@ function App() {
           />
         )}
       </main>
+      {databaseLoaded && guideStatus === "new" && <Welcome onChoose={chooseGuide} />}
     </div>
   );
 }
 
 // SECTION: Layout components
 // Sidebar and top bar provide persistent navigation, search, and quick actions.
-function Sidebar({ activePage, stats, onNavigate }: { activePage: Page; stats: AppStats; onNavigate: (page: Page) => void }) {
+function Sidebar({ activePage, stats, onNavigate, onGuide, guideStatus }: { activePage: Page; stats: AppStats; onNavigate: (page: Page) => void; onGuide: () => void; guideStatus: GuideStatus }) {
   const target = Math.max(10, stats.dueToday || stats.questionsStudied || 10);
   const progress = Math.min(100, (stats.questionsStudied / target) * 100);
 
   return (
     <aside className="sidebar">
       <div className="brand">
-        <span className="brand-mark">S</span>
+        <span className="brand-mark">d.</span>
         <div>
           <strong>Dros</strong>
-          <span>No-AI MCQ trainer</span>
+          <span>Your study space</span>
         </div>
       </div>
       <nav className="nav-list" aria-label="Primary">
-        {navItems.map((item) => (
+        {(["Dashboard", "Import", "Banks", "Practice", "Review", "Analytics"] as Page[]).map((item) => (
           <button key={item} className={activePage === item ? "nav-item active" : "nav-item"} onClick={() => onNavigate(item)}>
             <Icon name={item} />
-            {item}
+            {({ Dashboard: "Home", Import: "Add questions", Banks: "My banks", Analytics: "Progress" } as Partial<Record<Page, string>>)[item] ?? item}
           </button>
         ))}
       </nav>
+      <details className="more-navigation" open={["Notebook", "Calendar", "Flashcards", "Editor", "Tools", "Settings"].includes(activePage) || undefined}>
+        <summary>More tools</summary><nav aria-label="More tools">{(["Notebook", "Calendar", "Flashcards", "Editor", "Tools", "Settings"] as Page[]).map(item => <button key={item} className={activePage === item ? "nav-item active" : "nav-item"} onClick={() => onNavigate(item)}><Icon name={item} />{item}</button>)}</nav>
+      </details>
+      <button className="guide-entry" onClick={onGuide}>{guideStatus === "paused" || guideStatus === "active" ? "Resume walkthrough" : "How Dros works"} <span aria-hidden="true">↗</span></button>
       <div className="sidebar-meter">
         <span>Daily target</span>
         <strong>{stats.questionsStudied} / {target}</strong>
@@ -1102,10 +1145,10 @@ function TopBar({
   return (
     <header className="topbar">
       <div>
-        <p className="section-label">{activePage}</p>
-        <h1>{activePage === "Dashboard" ? "Today's study command center" : pageTitle(activePage)}</h1>
+        <p className="section-label">{activePage === "Dashboard" ? "Home" : activePage === "Import" ? "Your question bank" : activePage}</p>
+        <h1>{activePage === "Dashboard" ? "Your next step starts here" : pageTitle(activePage)}</h1>
       </div>
-      <div className="topbar-actions">
+      {activePage !== "Import" && <div className="topbar-actions">
         <div className="search-box">
           <Icon name="Search" />
           <input
@@ -1115,11 +1158,11 @@ function TopBar({
             onChange={(event) => onSearchChange(event.target.value)}
           />
         </div>
-        <button className="button secondary" onClick={onTemplates}>Templates</button>
+        <button className="button secondary" onClick={onTemplates}>Add questions</button>
         <button className="button primary" onClick={onQuickPractice}>
           Start practice
         </button>
-      </div>
+      </div>}
     </header>
   );
 }
@@ -1162,25 +1205,17 @@ function Dashboard(props: {
       <section className="hero-panel">
         <div>
           <p className="section-label">Recommended next action</p>
-          <h2>
-            <span>Create a course project</span>
-            <span>then add your first bank.</span>
-          </h2>
-          <p>
-            Start with a separate project for each course, then import or write questions into the matching bank.
-          </p>
+          <h2>{props.questions.length ? "A little practice, every day." : "Turn your notes into know-how."}</h2>
+          <p>{props.questions.length ? "Keep learning with your question banks. Practice now, then revisit the questions that need another look." : "Prepare your questions, save them in a bank, and start learning. We’ll keep the setup simple."}</p>
         </div>
         <div className="hero-actions">
-          <button className="button primary" onClick={props.onStartQuiz}>
-            Start session
-          </button>
-          <button className="button ghost" onClick={() => props.onNavigate("Review")}>
-            Open review queue
-          </button>
+          <button className="button primary" onClick={() => props.questions.length ? props.onStartQuiz() : props.onNavigate("Import")}>{props.questions.length ? "Start practice" : "Add your first questions"} →</button>
+          {!!props.questions.length && <button className="button ghost" onClick={() => props.onNavigate("Review")}>Review missed questions</button>}
         </div>
       </section>
 
-      <QuizBuilder
+      <section className="panel home-path"><p className="section-label">Your learning loop</p><h2>Three steps. One habit.</h2>{[["01", "Prepare & save", "Bring questions from your notes into a bank.", "Import"], ["02", "Practice", "Answer questions and learn from explanations.", "Practice"], ["03", "Review", "Return to the questions you missed.", "Review"]].map(([number, title, text, page]) => <button key={number} onClick={() => props.onNavigate(page as Page)}><span>{number}</span><div><strong>{title}</strong><p>{text}</p></div><span aria-hidden="true">↗</span></button>)}</section>
+      {!!props.questions.length && <details className="advanced-study"><summary>Customize a practice session</summary>      <QuizBuilder
         banks={props.banks}
         courseProjects={props.courseProjects}
         topics={props.topics}
@@ -1204,13 +1239,8 @@ function Dashboard(props: {
         onProjectChange={props.onProjectChange}
         onStartQuiz={props.onStartQuiz}
       />
-
-      <DueReview questions={props.questions} />
-      <MetricRow stats={props.stats} />
-      <ImportHealth summary={props.importSummary} onOpen={() => props.onNavigate("Import")} />
-      <WeakTopics topics={props.weakTopics} />
-      <RecentScores sessions={props.sessionHistory} />
-      <BankTable banks={props.banks} compact courseProjects={props.courseProjects} onCreateBank={props.onCreateBank} />
+</details>}
+      {!!props.questions.length && <><MetricRow stats={props.stats} /><RecentScores sessions={props.sessionHistory} /></>}
     </div>
   );
 }
@@ -1265,9 +1295,9 @@ function QuizBuilder(props: {
       <div className="panel-heading">
         <div>
           <p className="section-label">Study setup</p>
-          <h2>Build a deterministic session</h2>
+          <h2>Customize your practice</h2>
         </div>
-        <span className="chip strong">Priority score on</span>
+        <span className="chip strong">Your study preferences</span>
       </div>
       <div className="segmented" role="group" aria-label="Quiz mode">
         {(["Practice", "Timed Exam", "Weakness", "Due Review"] as QuizMode[]).map((mode) => (
@@ -1294,7 +1324,7 @@ function QuizBuilder(props: {
           </select>
         </label>
         <label>
-          Deck
+          Question bank
           <select value={props.selectedBank} onChange={(event) => props.onBankChange(event.target.value)}>
             <option value="all">All banks</option>
             {props.banks.map((bank) => (
@@ -1343,31 +1373,6 @@ function QuizBuilder(props: {
       <button className="button primary full-width" onClick={props.onStartQuiz}>
         Generate session
       </button>
-    </section>
-  );
-}
-
-function ImportHealth({ summary, onOpen }: { summary: ReturnType<typeof summarizeImport>; onOpen: () => void }) {
-  return (
-    <section className="panel import-health">
-      <div className="panel-heading">
-        <div>
-          <p className="section-label">Import health</p>
-          <h2>Latest upload preview</h2>
-        </div>
-        <button className="icon-button" onClick={onOpen} aria-label="Open import page">
-          <Icon name="Import" />
-        </button>
-      </div>
-      <div className="import-counts">
-        <StatusPill status="valid" count={summary.valid} />
-        <StatusPill status="warning" count={summary.warning} />
-        <StatusPill status="error" count={summary.error} />
-      </div>
-      <div className="issue-list">
-        <span>Top warnings</span>
-        <p>Duplicate option text, missing explanations, inconsistent topic casing.</p>
-      </div>
     </section>
   );
 }
@@ -1528,305 +1533,9 @@ function RecentScores({ sessions }: { sessions: SessionSummary[] }) {
 
 // SECTION: Import workflow
 // Handles file/text ingestion, parser feedback, validation preview, and commit-to-bank controls.
-function ImportPage({
-  banks,
-  rows,
-  selectedBank,
-  setRows,
-  summary,
-  onBankChange,
-  onCommitToBank,
-  onCreateBank,
-}: {
-  banks: QuestionBank[];
-  rows: ImportRow[];
-  selectedBank: string;
-  setRows: (rows: ImportRow[]) => void;
-  summary: ReturnType<typeof summarizeImport>;
-  onBankChange: (bank: string) => void;
-  onCommitToBank: (bankId: string) => number;
-  onCreateBank: () => void;
-}) {
-  const [rawText, setRawText] = useState("");
-  const [fileName, setFileName] = useState("");
-  const [commitMessage, setCommitMessage] = useState("");
-  const [promptCopyMessage, setPromptCopyMessage] = useState("");
-  // Tracks import status messages shown inside the upload dropzone.
-  const [importFeedback, setImportFeedback] = useState("");
-  // Drives the highlighted dropzone state while a file or text is dragged over it.
-  const [isDraggingImport, setIsDraggingImport] = useState(false);
-  const targetBank = banks.find((bank) => bank.id === selectedBank);
-  const importableCount = rows.filter((row) => row.status !== "error").length;
-
-  const parseCurrent = () => {
-    setRows(parseImport(fileName, rawText));
-    setCommitMessage("");
-    setImportFeedback("Import text validated.");
-  };
-
-  const onFileChange = (file: File | undefined) => {
-    if (!file) return;
-    if (!isSupportedImportFile(file.name)) {
-      setImportFeedback("Use a CSV, TXT, JSON, or GIFT file.");
-      return;
-    }
-
-    // File picker and drag-and-drop both use this reader so imports are parsed consistently.
-    setFileName(file.name);
-    setImportFeedback(`Reading ${file.name}...`);
-    const reader = new FileReader();
-    reader.onload = () => {
-      const content = String(reader.result ?? "");
-      setRawText(content);
-      setRows(parseImport(file.name, content));
-      setCommitMessage("");
-      setImportFeedback(`${file.name} imported and validated.`);
-    };
-    reader.onerror = () => {
-      setImportFeedback(`Could not read ${file.name}.`);
-    };
-    reader.readAsText(file);
-  };
-
-  const onDropImport = (event: DragEvent<HTMLLabelElement>) => {
-    event.preventDefault();
-    setIsDraggingImport(false);
-
-    // Prefer dropped files when present; fall back to plain text for copied question blocks.
-    const file = event.dataTransfer.files?.[0];
-    if (file) {
-      onFileChange(file);
-      return;
-    }
-
-    const droppedText = event.dataTransfer.getData("text/plain").trim();
-    if (droppedText) {
-      const droppedFileName = fileName || "dropped.txt";
-      setFileName(droppedFileName);
-      setRawText(droppedText);
-      setRows(parseImport(droppedFileName, droppedText));
-      setCommitMessage("");
-      setImportFeedback("Dropped text imported and validated.");
-      return;
-    }
-
-    setImportFeedback("Drop a supported file or plain text.");
-  };
-
-  const onDragOverImport = (event: DragEvent<HTMLLabelElement>) => {
-    event.preventDefault();
-    event.dataTransfer.dropEffect = "copy";
-    setIsDraggingImport(true);
-  };
-
-  const onDragLeaveImport = (event: DragEvent<HTMLLabelElement>) => {
-    // Ignore transitions between children inside the dropzone so the highlight does not flicker.
-    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-      setIsDraggingImport(false);
-    }
-  };
-
-  const commitImport = () => {
-    if (!targetBank) {
-      setCommitMessage("Choose a bank before adding imported questions.");
-      return;
-    }
-
-    const added = onCommitToBank(targetBank.id);
-    if (!added) {
-      setCommitMessage("No importable questions to add.");
-      return;
-    }
-
-    setRows([]);
-    setRawText("");
-    setFileName("");
-    setImportFeedback("Import committed. Drop another file to add more.");
-    setCommitMessage(`${added} questions added to ${targetBank.name}.`);
-  };
-
-  const selectAiPromptText = () => {
-    const promptText = document.querySelector<HTMLElement>(".ai-prompt-text");
-    if (!promptText || !window.getSelection) {
-      return false;
-    }
-
-    const range = document.createRange();
-    range.selectNodeContents(promptText);
-    const selection = window.getSelection();
-    selection?.removeAllRanges();
-    selection?.addRange(range);
-    return true;
-  };
-
-  const copyAiPrompt = () => {
-    const copySelectedPrompt = () => {
-      if (!selectAiPromptText()) {
-        setPromptCopyMessage("Copy unavailable; select the prompt text.");
-        return;
-      }
-
-      setPromptCopyMessage(document.execCommand("copy") ? "Prompt copied." : "Prompt selected.");
-    };
-
-    if (!navigator.clipboard?.writeText) {
-      copySelectedPrompt();
-      return;
-    }
-
-    navigator.clipboard.writeText(aiPromptTemplate).then(
-      () => setPromptCopyMessage("Prompt copied."),
-      copySelectedPrompt,
-    );
-  };
-
-  const selectAiPrompt = () => {
-    setPromptCopyMessage(selectAiPromptText() ? "Prompt selected." : "Copy unavailable; select the prompt text.");
-  };
-
-  return (
-    <div className="page-stack">
-      <section className="panel import-workbench">
-        <div className="panel-heading">
-          <div>
-            <p className="section-label">Deterministic parser</p>
-            <h2>Upload, clean, validate, then import</h2>
-          </div>
-          <div className="template-actions">
-            <button className="button secondary" onClick={() => { setFileName("template.csv"); setRawText(csvTemplate); setRows([]); setCommitMessage(""); setImportFeedback(""); }}>
-              CSV template
-            </button>
-            <button className="button secondary" onClick={() => { setFileName("template.gift"); setRawText(giftTemplate); setRows([]); setCommitMessage(""); setImportFeedback(""); }}>
-              GIFT template
-            </button>
-          </div>
-        </div>
-        <div className="ai-prompt-panel" aria-label="AI prompt suggestion">
-          <div className="ai-prompt-heading">
-            <div>
-              <p className="section-label">AI prompt</p>
-              <h3>Ask for importer-ready CSV</h3>
-            </div>
-            <div className="template-actions">
-              <button className="button secondary" onClick={selectAiPrompt}>
-                Select text
-              </button>
-              <button className="button secondary" onClick={copyAiPrompt}>
-                Copy prompt
-              </button>
-            </div>
-          </div>
-          <pre className="ai-prompt-text">{aiPromptTemplate}</pre>
-          {promptCopyMessage && <p className="rule-note" aria-live="polite">{promptCopyMessage}</p>}
-        </div>
-        <div className="import-layout">
-          <label
-            className={`dropzone${isDraggingImport ? " drag-active" : ""}`}
-            onDragEnter={onDragOverImport}
-            onDragOver={onDragOverImport}
-            onDragLeave={onDragLeaveImport}
-            onDrop={onDropImport}
-          >
-            <Icon name="Upload" />
-            <strong>Drop or choose CSV, TXT, JSON, or GIFT</strong>
-            <span>Selectable text only. Scanned PDFs stay out of v1.</span>
-            <input type="file" accept=".csv,.txt,.json,.gift" onChange={(event) => onFileChange(event.target.files?.[0])} />
-            {importFeedback && <span className="dropzone-feedback">{importFeedback}</span>}
-          </label>
-          <div className="raw-editor">
-            <label>
-              File name
-              <input value={fileName} onChange={(event) => setFileName(event.target.value)} />
-            </label>
-            <textarea aria-label="Raw import text" value={rawText} onChange={(event) => setRawText(event.target.value)} />
-            <button className="button primary" onClick={parseCurrent}>
-              Clean & validate
-            </button>
-          </div>
-        </div>
-      </section>
-
-      <section className="panel">
-        <div className="panel-heading">
-          <div>
-            <p className="section-label">Import preview</p>
-            <h2>{summary.total} parsed questions</h2>
-          </div>
-          <div className="import-counts inline">
-            <StatusPill status="valid" count={summary.valid} />
-            <StatusPill status="warning" count={summary.warning} />
-            <StatusPill status="error" count={summary.error} />
-          </div>
-        </div>
-        <div className="import-commit">
-          {banks.length ? (
-            <label>
-              Add to bank
-              <select value={targetBank?.id ?? ""} onChange={(event) => onBankChange(event.target.value)}>
-                <option value="">Choose a bank</option>
-                {banks.map((bank) => (
-                  <option key={bank.id} value={bank.id}>
-                    {bank.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-          ) : (
-            <p className="rule-note">Create a bank before adding imported questions.</p>
-          )}
-          <button className="button primary" onClick={commitImport} disabled={!targetBank || importableCount === 0}>
-            Add {importableCount} questions to bank
-          </button>
-          <button className="button secondary" onClick={onCreateBank}>
-            Create bank
-          </button>
-        </div>
-        {commitMessage && <p className="rule-note">{commitMessage}</p>}
-        <ImportPreview rows={rows} />
-      </section>
-    </div>
-  );
-}
-
-function ImportPreview({ rows }: { rows: ImportRow[] }) {
-  return (
-    <div className="table-wrap" role="region" aria-label="Import preview" tabIndex={0}>
-      <table>
-        <thead>
-          <tr>
-            <th>Status</th>
-            <th>Question</th>
-            <th>Options</th>
-            <th>Correct</th>
-            <th>Topic</th>
-            <th>Issues</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row) => (
-            <tr key={row.id}>
-              <td>
-                <span className={`status-dot ${row.status}`}>{row.status}</span>
-              </td>
-              <td>
-                <strong className="multiline-text">{row.question || "Untitled question"}</strong>
-                <span>{row.explanation || "No explanation yet"}</span>
-              </td>
-              <td>{row.options.length}</td>
-              <td>{row.correctAnswer || "-"}</td>
-              <td>{row.topic}</td>
-              <td>{row.issues.length ? row.issues.join(", ") : "Ready"}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-// SECTION: Study and review pages
-// Practice, review, calendar, flashcards, and notebook pages operate on saved questions.
 function PracticePage(props: {
+  hasQuestions: boolean;
+  onAddQuestions: () => void;
   activeQuiz: StudyQuestion[] | null;
   activeExamTimer: ActiveExamTimer | null;
   examSecondsRemaining: number;
@@ -1842,15 +1551,17 @@ function PracticePage(props: {
   onPrevious: () => void;
   onStartQuiz: () => void;
   onEndQuiz: () => void;
+  guideAnswered?: boolean;
+  onFinishGuide?: () => void;
 }) {
   if (!props.activeQuiz) {
     return (
       <section className="empty-state">
         <Icon name="Practice" />
         <h2>No active session</h2>
-        <p>Generate a practice set from the dashboard filters or start with the priority queue.</p>
-        <button className="button primary" onClick={props.onStartQuiz}>
-          Start priority practice
+        <p>{props.hasQuestions ? "Start practicing your questions, or customize a session from Home." : "Add questions to a bank first. Then you can practice and learn from each answer."}</p>
+        <button className="button primary" onClick={props.hasQuestions ? props.onStartQuiz : props.onAddQuestions}>
+          {props.hasQuestions ? "Start practice" : "Add your first questions"}
         </button>
       </section>
     );
@@ -1915,9 +1626,10 @@ function PracticePage(props: {
           })}
         </div>
         {showAnswerFeedback && (
-          <div className={isCorrect ? "feedback correct" : "feedback wrong"}>
+          <div id="guide-feedback" className={isCorrect ? "feedback correct" : "feedback wrong"}>
             <strong>{isCorrect ? "Correct" : `Incorrect. Correct answer: ${question.correctAnswer}`}</strong>
             <p>{question.explanation}</p>
+            {props.guideAnswered && <button className="button primary" onClick={props.onFinishGuide}>Finish walkthrough & save session</button>}
           </div>
         )}
         {isAnswered && props.hideTimedExamFeedback && (
@@ -3271,7 +2983,7 @@ function summarizeImport(rows: ImportRow[]) {
 function pageTitle(page: Page) {
   const titles: Record<Page, string> = {
     Dashboard: "Today's study command center",
-    Import: "Import workbench",
+    Import: "Add questions",
     Banks: "Question bank manager",
     Practice: "Practice session",
     Review: "Spaced repetition review",

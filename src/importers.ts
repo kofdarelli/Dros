@@ -267,7 +267,8 @@ function normalizeKey(value: string) {
   return clean(value).toLowerCase().replace(/[^a-z0-9]/g, "");
 }
 
-function clean(value: string) {
+// Missing CSV columns normalize to empty values so validation can report them.
+function clean(value: string = "") {
   return value.replace(/\s+/g, " ").trim();
 }
 
@@ -275,7 +276,7 @@ function cleanCsvCell(value: string) {
   return value.trim();
 }
 
-function cleanMultiline(value: string) {
+function cleanMultiline(value: string = "") {
   return value
     .replace(/\\r\\n|\\n|\\r/g, "\n")
     .replace(/\r\n?/g, "\n")
