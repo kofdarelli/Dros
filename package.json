@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1 --configLoader native",
     "build": "tsc -b && vite build --configLoader native",
-    "preview": "vite preview --host 127.0.0.1 --configLoader native"
+    "preview": "vite preview --host 127.0.0.1 --configLoader native",
+    "test": "esbuild tests/importers.test.ts --bundle --platform=node --format=esm --outfile=.test-build/importers.test.mjs --log-level=warning && node --test .test-build/importers.test.mjs"
   },
   "dependencies": {
     "@vitejs/plugin-react": "^5.1.1",
@@ -18,6 +19,7 @@
   },
   "devDependencies": {
     "@types/react": "^19.2.14",
-    "@types/react-dom": "^19.2.3"
+    "@types/react-dom": "^19.2.3",
+    "esbuild": "^0.27.7"
   }
 }

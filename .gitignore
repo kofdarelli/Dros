@@ -4,3 +4,4 @@ dist/
 dev-server.log
 dev-server.err
 qa-*.png
+.test-build/

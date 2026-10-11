@@ -7,8 +7,28 @@ import {
   exportFormats,
   studyQuestions as initialStudyQuestions,
 } from "./data";
+import { buildGiftExport } from "./exporters";
 import { loadStoredValues, saveStoredValue } from "./localDatabase";
-import type { CourseProject, Difficulty, ImportRow, QuestionBank, StudyQuestion } from "./types";
+import {
+  answerLetters,
+  correctOptionIndexes,
+  correctOptionText,
+  describeCorrectAnswer,
+  formatCorrectAnswer,
+  indexToLetter,
+  isChoiceType,
+  isCorrectOption,
+  isResponseCorrect,
+  isWebImage,
+  letterToIndex,
+  maxOptions,
+  optionLetters,
+  parseNumber,
+  questionType,
+  toggleResponseLetter,
+  typeLabel,
+} from "./answers";
+import type { CourseProject, Difficulty, ImportRow, QuestionBank, QuestionType, StudyQuestion } from "./types";
 
 // SECTION: View and state models
 // These local types describe UI-only state that is not part of the shared domain model.
@@ -38,17 +58,24 @@ type ProjectDraft = {
   term: string;
 };
 type EditorDraft = {
+  type: QuestionType;
   question: string;
   optionA: string;
   optionB: string;
   optionC: string;
   optionD: string;
+  optionE: string;
+  optionF: string;
   correctAnswer: string;
   explanation: string;
   topic: string;
   difficulty: Difficulty;
   tags: string;
+  source: string;
+  image: string;
+  verifyNote: string;
 };
+const editorOptionKeys = ["optionA", "optionB", "optionC", "optionD", "optionE", "optionF"] as const;
 type SessionSummary = {
   id: string;
   date: string;
@@ -272,7 +299,7 @@ function App() {
         setShareTargets(readDatabaseValue(stored.shareTargets, []));
         setDismissedDuplicates(readDatabaseValue(stored.dismissedDuplicates, []));
         setExamConfig(readDatabaseValue(stored.examConfig, defaultExamConfig()));
-        setEditorDraft(readDatabaseValue(stored.editorDraft, defaultEditorDraft()));
+        setEditorDraft({ ...defaultEditorDraft(), ...readDatabaseValue<Partial<EditorDraft>>(stored.editorDraft, {}) });
       })
       .catch(() => {
         if (cancelled) return;
@@ -474,6 +501,7 @@ function App() {
         questionList.map((question) => question.id).concat(importableRows.slice(0, index).map((item) => `${bankId}-${item.id}`)),
       ),
       bankId,
+      imported: true,
       timesWrong: 0,
       timesSeen: 0,
       dueToday: false,
@@ -573,7 +601,7 @@ function App() {
   const endQuiz = (message?: string) => {
     if (activeQuiz) {
       const answered = activeQuiz.filter((question) => answers[question.id]);
-      const correct = answered.filter((question) => answers[question.id] === question.correctAnswer).length;
+      const correct = answered.filter((question) => isResponseCorrect(question, answers[question.id])).length;
       const score = answered.length ? Math.round((correct / answered.length) * 100) : 0;
       setSessionHistory((current) => [
         {
@@ -613,7 +641,6 @@ function App() {
   const answerQuestion = (questionId: string, answer: string) => {
     const wasAnswered = Boolean(answers[questionId]);
     const sessionQuestion = activeQuiz?.find((question) => question.id === questionId);
-    const correctAnswer = sessionQuestion?.correctAnswer;
     setAnswers((current) => ({ ...current, [questionId]: answer }));
     if (wasAnswered) return;
 
@@ -623,8 +650,8 @@ function App() {
           ? {
               ...question,
               timesSeen: question.timesSeen + 1,
-              timesWrong: question.timesWrong + (answer === (correctAnswer ?? question.correctAnswer) ? 0 : 1),
-              dueToday: answer !== (correctAnswer ?? question.correctAnswer),
+              timesWrong: question.timesWrong + (isResponseCorrect(sessionQuestion ?? question, answer) ? 0 : 1),
+              dueToday: !isResponseCorrect(sessionQuestion ?? question, answer),
               guessed: guesses[questionId] ?? question.guessed,
               lastReviewedAt: new Date().toISOString(),
             }
@@ -650,7 +677,8 @@ function App() {
         const question = activeQuiz[quizIndex];
         if (!question) return;
 
-        if (/^[a-e]$/.test(key)) {
+        // Letter shortcuts answer single-choice questions only; multiple-answer questions need an explicit submit.
+        if (/^[a-f]$/.test(key) && questionType(question) === "single") {
           const optionIndex = key.charCodeAt(0) - 97;
           if (optionIndex < question.options.length) {
             event.preventDefault();
@@ -724,23 +752,24 @@ function App() {
 
   const saveEditorQuestion = () => {
     const bank = selectedBank === "all" ? bankList[0] : bankList.find((item) => item.id === selectedBank);
-    const options = [editorDraft.optionA, editorDraft.optionB, editorDraft.optionC, editorDraft.optionD]
-      .map((option) => option.trim())
-      .filter(Boolean);
+    const options = isChoiceType(editorDraft.type) ? editorDraftOptions(editorDraft) : [];
     const issues = validateEditorDraft(editorDraft, Boolean(bank));
     if (issues.length || !bank) return issues[0] ?? "Choose a bank before saving.";
 
     const newQuestion: StudyQuestion = {
       id: makeUniqueId(editorDraft.question, questionList.map((question) => question.id)),
       bankId: bank.id,
-      question: editorDraft.question.trim(),
+      type: editorDraft.type,
+      question: editorDraft.question.replace(/\s+$/, ""),
       options,
-      correctAnswer: editorDraft.correctAnswer,
+      correctAnswer: normalizedEditorAnswer(editorDraft),
       explanation: editorDraft.explanation.trim(),
       topic: editorDraft.topic.trim() || "Unsorted",
       difficulty: editorDraft.difficulty,
-      tags: editorDraft.tags.split(",").map((tag) => tag.trim()).filter(Boolean),
-      source: "Editor",
+      tags: editorDraft.tags.split(/[;,]/).map((tag) => tag.trim()).filter(Boolean),
+      source: editorDraft.source.trim() || "Editor",
+      image: editorDraft.image.trim() || undefined,
+      verifyNote: editorDraft.verifyNote.trim() || undefined,
       timesWrong: 0,
       timesSeen: 0,
       dueToday: false,
@@ -889,7 +918,11 @@ function App() {
       setExportMessage("Mastered questions were removed from today's review queue.");
     }
     if (operation === "rollback") {
-      updateQuestionsAndBanks((current) => current.filter((question) => question.source !== "CSV" && question.source !== "JSON" && question.source !== "TXT" && question.source !== "GIFT"));
+      // Imports can carry any source label (for example "Quiz 1, Fall 2025"), so they are marked with `imported`.
+      // The format names cover questions imported before that marker existed.
+      updateQuestionsAndBanks((current) =>
+        current.filter((question) => !question.imported && !["CSV", "JSON", "TXT", "GIFT"].includes(question.source ?? "")),
+      );
       setExportMessage("Imported questions were rolled back; editor-created questions were kept.");
     }
     if (operation === "printable") {
@@ -1554,6 +1587,8 @@ function PracticePage(props: {
   guideAnswered?: boolean;
   onFinishGuide?: () => void;
 }) {
+  // Unsubmitted responses: letters picked on a select-all question, or text typed for numeric/short answers.
+  const [pending, setPending] = useState<Record<string, string>>({});
   if (!props.activeQuiz) {
     return (
       <section className="empty-state">
@@ -1568,9 +1603,15 @@ function PracticePage(props: {
   }
 
   const question = props.activeQuiz[props.quizIndex];
+  const type = questionType(question);
   const selected = props.answers[question.id];
   const isAnswered = Boolean(selected);
-  const isCorrect = selected === question.correctAnswer;
+  const isCorrect = isResponseCorrect(question, selected);
+  const draftResponse = pending[question.id] ?? "";
+  const selectedLetters = answerLetters(isAnswered ? selected : draftResponse);
+  const submitPending = () => {
+    if (draftResponse.trim()) props.onAnswer(question.id, type === "multiple" ? draftResponse : draftResponse.trim());
+  };
   const showAnswerFeedback = isAnswered && !props.hideTimedExamFeedback;
   const progress = ((props.quizIndex + 1) / props.activeQuiz.length) * 100;
   const examProgress = props.activeExamTimer
@@ -1583,6 +1624,7 @@ function PracticePage(props: {
         <div>
           <p className="section-label">Question {props.quizIndex + 1} of {props.activeQuiz.length}</p>
           <h2>{question.topic} · {question.difficulty}</h2>
+          <p className="question-meta">{typeLabel(type)}{question.source && !["CSV", "JSON", "TXT", "GIFT", "Editor"].includes(question.source) ? ` · ${question.source}` : ""}</p>
         </div>
         <div className="quiz-tools">
           <button className={props.flags[question.id] ? "button warning" : "button secondary"} onClick={() => props.onToggleFlag(question.id)}>
@@ -1605,30 +1647,73 @@ function PracticePage(props: {
         </div>
       )}
       <article className="question-card">
-        <h3 className="multiline-text">{question.question}</h3>
-        <div className="option-list">
-          {question.options.map((option, index) => {
-            const label = String.fromCharCode(65 + index);
-            const state =
-              showAnswerFeedback && label === question.correctAnswer
-                ? "correct"
-                : showAnswerFeedback && selected === label
-                  ? "wrong"
-                  : selected === label
-                    ? "selected"
-                    : "";
-            return (
-              <button key={option} className={`answer-option ${state}`} onClick={() => props.onAnswer(question.id, label)}>
-                <span>{label}</span>
-                {option}
+        <h3 className="question-text">{question.question}</h3>
+        {question.image && isWebImage(question.image) && <img className="question-image" src={question.image} alt="Figure for this question" />}
+        {isChoiceType(type) ? (
+          <div className="option-list" role={type === "multiple" ? "group" : undefined} aria-label={type === "multiple" ? "Select all that apply" : undefined}>
+            {question.options.map((option, index) => {
+              const label = indexToLetter(index);
+              const isPicked = selectedLetters.includes(label);
+              const state =
+                showAnswerFeedback && isCorrectOption(question, index)
+                  ? "correct"
+                  : showAnswerFeedback && isPicked
+                    ? "wrong"
+                    : isPicked
+                      ? "selected"
+                      : "";
+              return (
+                <button
+                  key={`${index}-${option}`}
+                  className={`answer-option ${state}`}
+                  aria-pressed={type === "multiple" ? isPicked : undefined}
+                  disabled={type === "multiple" && isAnswered}
+                  onClick={() =>
+                    type === "multiple"
+                      ? setPending((current) => ({ ...current, [question.id]: toggleResponseLetter(current[question.id] ?? "", label) }))
+                      : props.onAnswer(question.id, label)
+                  }
+                >
+                  <span>{type === "multiple" ? (isPicked ? "✓" : label) : label}</span>
+                  <div className="option-text">{option}</div>
+                </button>
+              );
+            })}
+            {type === "multiple" && !isAnswered && (
+              <button className="button primary submit-answer" disabled={!draftResponse} onClick={submitPending}>
+                Submit answer
               </button>
-            );
-          })}
-        </div>
+            )}
+          </div>
+        ) : (
+          <form
+            className="typed-answer"
+            onSubmit={(event) => {
+              event.preventDefault();
+              submitPending();
+            }}
+          >
+            <label>
+              {type === "numeric" ? "Your answer (a number)" : "Your answer"}
+              <input
+                value={isAnswered ? selected : draftResponse}
+                inputMode={type === "numeric" ? "decimal" : "text"}
+                disabled={isAnswered}
+                onChange={(event) => setPending((current) => ({ ...current, [question.id]: event.target.value }))}
+              />
+            </label>
+            {!isAnswered && (
+              <button className="button primary" disabled={!draftResponse.trim() || (type === "numeric" && parseNumber(draftResponse) === null)}>
+                Submit answer
+              </button>
+            )}
+          </form>
+        )}
         {showAnswerFeedback && (
           <div id="guide-feedback" className={isCorrect ? "feedback correct" : "feedback wrong"}>
-            <strong>{isCorrect ? "Correct" : `Incorrect. Correct answer: ${question.correctAnswer}`}</strong>
-            <p>{question.explanation}</p>
+            <strong>{isCorrect ? "Correct" : `Incorrect. Correct answer: ${formatCorrectAnswer(question)}`}</strong>
+            <p className="multiline-text">{question.explanation}</p>
+            {question.verifyNote && <p className="verify-note"><b>Verify with your instructor:</b> {question.verifyNote}</p>}
             {props.guideAnswered && <button className="button primary" onClick={props.onFinishGuide}>Finish walkthrough & save session</button>}
           </div>
         )}
@@ -2112,16 +2197,20 @@ function FlashcardsPage({
           <span className="chip strong">{flashcardIndex + 1} / {questions.length}</span>
         </div>
         <div className="flashcard-face">
-          <h3 className="multiline-text">{card.question}</h3>
+          <h3 className="question-text">{card.question}</h3>
+          {card.image && isWebImage(card.image) && <img className="question-image" src={card.image} alt="Figure for this question" />}
           {revealed ? (
             <div className="flashcard-back">
-              <strong>Answer {card.correctAnswer}: {card.options[card.correctAnswer.charCodeAt(0) - 65]}</strong>
-              <p>{card.explanation}</p>
-              <ul>
-                {card.options.map((option, index) => (
-                  <li key={option}>{String.fromCharCode(65 + index)}. {option}</li>
-                ))}
-              </ul>
+              <strong className="multiline-text">Answer {describeCorrectAnswer(card)}</strong>
+              <p className="multiline-text">{card.explanation}</p>
+              {card.verifyNote && <p className="verify-note"><b>Verify with your instructor:</b> {card.verifyNote}</p>}
+              {card.options.length > 0 && (
+                <ul>
+                  {card.options.map((option, index) => (
+                    <li key={`${index}-${option}`} className="multiline-text">{indexToLetter(index)}. {option}</li>
+                  ))}
+                </ul>
+              )}
             </div>
           ) : (
             <p>Question only. Reveal the correct answer, explanation, and options when ready.</p>
@@ -2198,20 +2287,53 @@ function EditorPage({
           </select>
         </label>
         <label>
+          Question type
+          <select value={draft.type} onChange={(event) => update("type", event.target.value as QuestionType)}>
+            <option value="single">Single answer</option>
+            <option value="multiple">Select all that apply</option>
+            <option value="numeric">Numeric answer</option>
+            <option value="text">Short answer</option>
+          </select>
+        </label>
+        <label>
           Question body
-          <textarea value={draft.question} onChange={(event) => update("question", event.target.value)} />
+          <textarea className="code-friendly" value={draft.question} onChange={(event) => update("question", event.target.value)} />
         </label>
         <div className="form-grid">
-          <label>Option A<input value={draft.optionA} onChange={(event) => update("optionA", event.target.value)} /></label>
-          <label>Option B<input value={draft.optionB} onChange={(event) => update("optionB", event.target.value)} /></label>
-          <label>Option C<input value={draft.optionC} onChange={(event) => update("optionC", event.target.value)} /></label>
-          <label>Option D<input value={draft.optionD} onChange={(event) => update("optionD", event.target.value)} /></label>
-          <label>
-            Correct
-            <select value={draft.correctAnswer} onChange={(event) => update("correctAnswer", event.target.value)}>
-              {["A", "B", "C", "D"].map((answer) => <option key={answer}>{answer}</option>)}
-            </select>
-          </label>
+          {isChoiceType(draft.type) &&
+            editorOptionKeys.map((key, index) => (
+              <label key={key}>
+                Option {optionLetters[index]}{index >= 2 ? " (optional)" : ""}
+                <textarea rows={2} value={draft[key]} onChange={(event) => update(key, event.target.value)} />
+              </label>
+            ))}
+          {draft.type === "single" ? (
+            <label>
+              Correct
+              <select value={draft.correctAnswer} onChange={(event) => update("correctAnswer", event.target.value)}>
+                {optionLetters.map((answer) => <option key={answer}>{answer}</option>)}
+              </select>
+            </label>
+          ) : draft.type === "multiple" ? (
+            <fieldset className="correct-letters">
+              <legend>Correct options</legend>
+              {optionLetters.map((letter) => (
+                <label key={letter}>
+                  <input
+                    type="checkbox"
+                    checked={answerLetters(draft.correctAnswer).includes(letter)}
+                    onChange={() => update("correctAnswer", toggleResponseLetter(draft.correctAnswer, letter))}
+                  />
+                  {letter}
+                </label>
+              ))}
+            </fieldset>
+          ) : (
+            <label>
+              Correct answer{draft.type === "text" ? " (separate alternatives with |)" : ""}
+              <input value={draft.correctAnswer} onChange={(event) => update("correctAnswer", event.target.value)} />
+            </label>
+          )}
           <label>
             Difficulty
             <select value={draft.difficulty} onChange={(event) => update("difficulty", event.target.value as Difficulty)}>
@@ -2220,7 +2342,13 @@ function EditorPage({
           </label>
           <label>Topic<input value={draft.topic} onChange={(event) => update("topic", event.target.value)} /></label>
           <label>Tags<input value={draft.tags} onChange={(event) => update("tags", event.target.value)} /></label>
+          <label>Source<input placeholder="e.g. Quiz 1, Fall 2025" value={draft.source} onChange={(event) => update("source", event.target.value)} /></label>
+          <label>Image URL<input placeholder="https://…" value={draft.image} onChange={(event) => update("image", event.target.value)} /></label>
         </div>
+        <label>
+          Verify note (optional)
+          <input placeholder="Why the marked answer may be wrong" value={draft.verifyNote} onChange={(event) => update("verifyNote", event.target.value)} />
+        </label>
         <label>
           Explanation
           <textarea value={draft.explanation} onChange={(event) => update("explanation", event.target.value)} />
@@ -2235,13 +2363,21 @@ function EditorPage({
           </div>
         </div>
         <article className="question-preview">
-          <h3 className="multiline-text">{draft.question}</h3>
-          {[draft.optionA, draft.optionB, draft.optionC, draft.optionD].map((option, index) => (
-            <div className={draft.correctAnswer === String.fromCharCode(65 + index) ? "preview-option correct" : "preview-option"} key={`${option}-${index}`}>
-              <span>{String.fromCharCode(65 + index)}</span>
-              {option}
-            </div>
-          ))}
+          <h3 className="question-text">{draft.question}</h3>
+          {draft.image.trim() && isWebImage(draft.image) && <img className="question-image" src={draft.image} alt="Figure preview" />}
+          {isChoiceType(draft.type) ? (
+            editorDraftOptions(draft).map((option, index) => (
+              <div
+                className={answerLetters(draft.correctAnswer).includes(indexToLetter(index)) ? "preview-option correct" : "preview-option"}
+                key={`${option}-${index}`}
+              >
+                <span>{indexToLetter(index)}</span>
+                <div className="option-text">{option}</div>
+              </div>
+            ))
+          ) : (
+            <p className="rule-note">Expected answer: {draft.correctAnswer || "not set"}</p>
+          )}
         </article>
         <div className="validation-list">
           {validationWarnings.length === 0 && <span>Ready to save</span>}
@@ -2688,8 +2824,9 @@ function prepareSessionQuestions(questions: StudyQuestion[], randomizeAnswerOpti
 }
 
 function shuffleQuestionOptions(question: StudyQuestion, preservePinnedAnswers: boolean): StudyQuestion {
-  const correctIndex = answerLetterToIndex(question.correctAnswer);
-  if (correctIndex < 0 || correctIndex >= question.options.length) return question;
+  if (!isChoiceType(questionType(question))) return question;
+  const correctIndexes = correctOptionIndexes(question);
+  if (!correctIndexes.length || correctIndexes.some((index) => index < 0 || index >= question.options.length)) return question;
 
   const indexedOptions = question.options.map((option, index) => ({ option, index }));
   const movableOptions: typeof indexedOptions = [];
@@ -2701,13 +2838,14 @@ function shuffleQuestionOptions(question: StudyQuestion, preservePinnedAnswers: 
   });
 
   const shuffledOptions = [...shuffleItems(movableOptions), ...pinnedOptions];
-  const nextCorrectIndex = shuffledOptions.findIndex((item) => item.index === correctIndex);
-  if (nextCorrectIndex < 0) return question;
+  const nextCorrectLetters = shuffledOptions
+    .map((item, nextIndex) => (correctIndexes.includes(item.index) ? indexToLetter(nextIndex) : ""))
+    .filter(Boolean);
 
   return {
     ...question,
     options: shuffledOptions.map((item) => item.option),
-    correctAnswer: String.fromCharCode(65 + nextCorrectIndex),
+    correctAnswer: nextCorrectLetters.sort().join(","),
   };
 }
 
@@ -2729,34 +2867,48 @@ function formatTimer(totalSeconds: number) {
 
 function validateEditorDraft(draft: EditorDraft, hasBank: boolean) {
   const issues: string[] = [];
-  const options = [draft.optionA, draft.optionB, draft.optionC, draft.optionD].map((option) => option.trim()).filter(Boolean);
-  const correctIndex = draft.correctAnswer.charCodeAt(0) - 65;
+  const options = editorDraftOptions(draft);
 
   if (!hasBank) issues.push("Choose a bank before saving");
   if (!draft.question.trim()) issues.push("Question body is required");
-  if (options.length < 2) issues.push("At least two answer options are required");
-  if (correctIndex < 0 || correctIndex >= options.length) issues.push("Correct answer must match an option");
+  if (isChoiceType(draft.type)) {
+    const letters = answerLetters(draft.correctAnswer);
+    if (options.length < 2) issues.push("At least two answer options are required");
+    if (!letters.length) issues.push("Choose the correct option");
+    if (letters.some((letter) => letterToIndex(letter) >= options.length)) issues.push("Correct answer must match an option");
+  } else if (!draft.correctAnswer.trim()) {
+    issues.push("Correct answer is required");
+  } else if (draft.type === "numeric" && draft.correctAnswer.split("|").some((value) => parseNumber(value) === null)) {
+    issues.push("Numeric answer must be a number");
+  }
+  if (draft.image.trim() && !isWebImage(draft.image)) issues.push("Image must be a web address (https://)");
   if (!draft.explanation.trim()) issues.push("Explanation is missing");
   if (!draft.topic.trim()) issues.push("Topic is missing");
 
   return issues;
 }
 
-function answerLetterToIndex(answer: string) {
-  return answer.toUpperCase().charCodeAt(0) - 65;
+// Filled options in order, stopping at the first empty one so letters always line up with the editor fields.
+function editorDraftOptions(draft: EditorDraft) {
+  const values = editorOptionKeys.map((key) => draft[key].replace(/\s+$/, ""));
+  const firstEmpty = values.findIndex((value) => !value.trim());
+  return (firstEmpty < 0 ? values : values.slice(0, firstEmpty)).slice(0, maxOptions);
+}
+
+function normalizedEditorAnswer(draft: EditorDraft) {
+  return isChoiceType(draft.type) ? answerLetters(draft.correctAnswer).join(",") : draft.correctAnswer.trim();
 }
 
 function buildMistakesCsv(questions: StudyQuestion[]) {
   return buildCsv([
     ["topic", "difficulty", "question", "correct_answer", "correct_option", "explanation", "times_wrong", "note", "tags"],
     ...questions.map((question) => {
-      const correctOption = question.options[answerLetterToIndex(question.correctAnswer)] ?? "";
       return [
         question.topic,
         question.difficulty,
         question.question,
-        question.correctAnswer,
-        correctOption,
+        formatCorrectAnswer(question),
+        correctOptionText(question),
         question.explanation,
         String(question.timesWrong),
         question.note ?? "",
@@ -2769,36 +2921,24 @@ function buildMistakesCsv(questions: StudyQuestion[]) {
 function buildPrintableQuiz(questions: StudyQuestion[]) {
   const questionSheet = questions
     .map((question, questionIndex) => {
-      const options = question.options
-        .map((option, optionIndex) => `   ${String.fromCharCode(65 + optionIndex)}. ${option}`)
-        .join("\n");
-      return `${questionIndex + 1}. ${question.question}\n${options}`;
+      const type = questionType(question);
+      const options = isChoiceType(type)
+        ? question.options.map((option, optionIndex) => `   ${indexToLetter(optionIndex)}. ${option.replace(/\n/g, "\n      ")}`).join("\n")
+        : "   Answer: ____________________";
+      const hint = type === "multiple" ? " (select all that apply)" : "";
+      return `${questionIndex + 1}. ${question.question}${hint}\n${options}`;
     })
     .join("\n\n");
   const answerKey = questions
     .map((question, index) => {
-      const correctOption = question.options[answerLetterToIndex(question.correctAnswer)] ?? "";
-      return `${index + 1}. ${question.correctAnswer} - ${correctOption}\n   ${question.explanation}`;
+      const answer = isChoiceType(questionType(question))
+        ? `${formatCorrectAnswer(question)} - ${correctOptionText(question)}`
+        : formatCorrectAnswer(question);
+      return `${index + 1}. ${answer}\n   ${question.explanation}`;
     })
     .join("\n\n");
 
   return `Dros printable quiz\nGenerated ${new Date().toLocaleString()}\n\nQuestions\n\n${questionSheet}\n\nAnswer key\n\n${answerKey}\n`;
-}
-
-function buildGiftExport(questions: StudyQuestion[]) {
-  return questions
-    .map((question, questionIndex) => {
-      const title = giftSafeText(question.title || `${question.topic || "Question"} ${questionIndex + 1}`);
-      const options = question.options
-        .map((option, optionIndex) => {
-          const prefix = question.correctAnswer === String.fromCharCode(65 + optionIndex) ? "=" : "~";
-          return `${prefix}${giftSafeText(option)}`;
-        })
-        .join("\n");
-      const explanation = question.explanation ? `\n####${giftSafeText(question.explanation)}` : "";
-      return `::${title}::${giftSafeText(question.question)} {\n${options}${explanation}\n}`;
-    })
-    .join("\n\n");
 }
 
 function buildQuestionBankBackup(data: {
@@ -2827,10 +2967,6 @@ function buildCsv(rows: string[][]) {
 function formatCsvValue(value: string) {
   if (/[",\n\r]/.test(value)) return `"${value.replace(/"/g, '""')}"`;
   return value;
-}
-
-function giftSafeText(value: string) {
-  return value.replace(/[{}]/g, "").trim();
 }
 
 function downloadTextFile(fileName: string, content: string, type: string) {
@@ -2868,16 +3004,22 @@ function defaultBankDraft(selectedProjectId: string, courseProjects: CourseProje
 
 function defaultEditorDraft(): EditorDraft {
   return {
+    type: "single",
     question: "",
     optionA: "",
     optionB: "",
     optionC: "",
     optionD: "",
+    optionE: "",
+    optionF: "",
     correctAnswer: "A",
     explanation: "",
     topic: "",
     difficulty: "Easy",
     tags: "",
+    source: "",
+    image: "",
+    verifyNote: "",
   };
 }
 

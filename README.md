@@ -89,11 +89,13 @@ The Driver.js guide advances when these real actions succeed, then asks you to a
 
 ## CSV Format
 
-The CSV importer expects a header row. The built-in template uses:
+The CSV importer expects a header row. The minimum columns are:
 
 ```csv
 question,option_a,option_b,option_c,option_d,correct_answer,explanation,topic,difficulty
 ```
+
+Optional columns (any order): `option_e`, `option_f`, `type`, `source`, `tags`, `image`, `verify_note`.
 
 Example:
 
@@ -101,6 +103,38 @@ Example:
 question,option_a,option_b,option_c,option_d,correct_answer,explanation,topic,difficulty
 What is 2+2?,3,4,5,6,B,Because 2+2 equals 4,Math,Easy
 ```
+
+### Question types
+
+| `type` | Options | `correct_answer` | Practice |
+| --- | --- | --- | --- |
+| `single` (default) | 2 to 6 (`option_a` to `option_f`) | one letter, `B` | click an option |
+| `multiple` | 2 to 6 | letters, `A,C` (also `AC`, `A; C`, `A and C`) | pick all, then submit; all-or-nothing |
+| `numeric` | none | a number, `55` | type a number |
+| `text` | none | the answer, alternatives separated by `\|`, e.g. `tar\|tar -xf` | type it; case-insensitive |
+
+If `type` is empty it is inferred: several letters means `multiple`; no options means `numeric` or `text`.
+
+### Other columns
+
+- `source`: where the question came from, e.g. `Quiz 1, Khabbaz, Fall 2025-26`. Shown in practice and searchable.
+- `tags`: separated by semicolons.
+- `image`: an `https://` or `data:image/...` address, shown under the question.
+- `verify_note`: shows a "Verify with your instructor" box after answering, for disputed or uncertain answers.
+- Rows that start with `#` and have no answer are comments and are skipped (e.g. `# Skipped Q4: matching question`).
+
+### Code in questions
+
+Quoted CSV fields keep real line breaks, leading indentation and escape sequences, so `printf("a\n");` stays as written. A literal `\n` is turned into a line break only in single-line fields, and never inside a double-quoted string literal. Topics keep their casing (`IPC`, `fork()`). An unrecognized or missing difficulty is imported as Easy with a warning.
+
+### Prompts
+
+The Add questions flow offers two prompts to paste into an AI tool with your material:
+
+- **Create from notes** writes new questions from lecture notes or textbook text.
+- **Copy from past exams** copies questions and options word for word, uses only answers the source marks as correct, never guesses a missing answer, records doubts in `verify_note`, and lists skipped questions as `#` comment lines.
+
+When pasting text, a CSV header or JSON array is detected before GIFT, so code containing `{` and `=` is not mistaken for GIFT.
 
 ## JSON Format
 
@@ -120,6 +154,8 @@ Use an array of question objects:
 ```
 
 ## GIFT Format
+
+Supports single and multiple correct answers (`=` or positive `~%50%` weights), true/false (`{T}`), numeric (`{#55}`) and short answer (`{=ls =ls -l}`). Characters `~ = # { } :` inside text are escaped with a backslash on export and unescaped on import.
 
 Example:
 
@@ -147,7 +183,10 @@ npm install
 npm run dev
 npm run build
 npm run preview
+npm test
 ```
+
+`npm test` bundles `tests/importers.test.ts` with esbuild and runs it with Node's built-in test runner. It covers the importers and answer scoring, and also imports the CMPS 240 Quiz 1 CSV when it exists at `~/OneDrive/UNIVERSIDAD/CMPS/240/Previouses/Quiz1/`.
 
 ## Project Structure
 
@@ -158,6 +197,7 @@ vite.config.js
 tsconfig.json
 src/
   App.tsx
+  answers.ts
   data.ts
   importers.ts
   localDatabase.ts
@@ -171,7 +211,8 @@ Important files:
 - `src/App.tsx` contains the main app UI and workflows.
 - `src/QuestionSetup.tsx` contains the continuous question setup workflow.
 - `src/onboarding.tsx` contains the first-visit dialog and action-driven Driver.js spotlight.
-- `src/importers.ts` contains CSV, TXT, JSON, and GIFT parsing.
+- `src/importers.ts` contains CSV, TXT, JSON, and GIFT parsing and import validation.
+- `src/answers.ts` holds the answer model shared by import, practice, flashcards, the editor and exports (question types, scoring, display).
 - `src/localDatabase.ts` handles local browser persistence.
 - `src/styles.css` contains the app styling.
 

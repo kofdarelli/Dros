@@ -1,4 +1,5 @@
-import type { Difficulty, ImportRow, ParsedQuestion } from "./types";
+import { answerAlternatives, answerLetters, isChoiceType, isWebImage, letterToIndex, maxOptions, optionLetters, parseNumber } from "./answers";
+import type { Difficulty, ImportRow, ParsedQuestion, QuestionType } from "./types";
 
 // SECTION: Text import aliases
 // These aliases let plain-text imports use common labels for answers and metadata.
@@ -6,11 +7,18 @@ const answerAliases: Record<string, string> = {
   ans: "Answer",
   answer: "Answer",
   correct: "Answer",
+  correctanswer: "Answer",
   explanation: "Explanation",
   rationale: "Explanation",
   topic: "Topic",
   subject: "Topic",
   difficulty: "Difficulty",
+  type: "Type",
+  source: "Source",
+  tags: "Tags",
+  image: "Image",
+  verify: "Verify",
+  verifynote: "Verify",
 };
 
 // SECTION: Format detection and import dispatch
@@ -36,30 +44,42 @@ export function parseImport(fileName: string, content: string): ImportRow[] {
 }
 
 // SECTION: CSV parser
-// Converts header-based CSV files into normalized parsed questions.
+// Converts header-based CSV files into normalized parsed questions. A row starting with "#" and with no
+// correct answer is a comment (for example an AI listing the questions it skipped) and is ignored;
+// questions that start with "#include" still have an answer, so they are kept.
+const optionKeys = optionLetters.map((letter) => `option${letter.toLowerCase()}`);
+
 export function parseCsv(content: string): ParsedQuestion[] {
-  const rows = splitCsv(content).filter((row) => row.some(Boolean));
+  const rows = splitCsv(content).filter((row) => row.some((cell) => cell.trim()));
   const [headerRow, ...bodyRows] = rows;
   if (!headerRow) return [];
 
   const headers = headerRow.map((header) => normalizeKey(header));
-  return bodyRows.map((row, index) => {
-    const values = Object.fromEntries(headers.map((header, cellIndex) => [header, row[cellIndex] ?? ""]));
-    const options = ["optiona", "optionb", "optionc", "optiond", "optione"]
-      .map((key) => values[key])
-      .filter(Boolean);
+  const answerColumn = ["correctanswer", "answer", "correct"].map((key) => headers.indexOf(key)).find((index) => index >= 0) ?? -1;
+  return bodyRows
+    .filter((row) => !(row[0]?.trim().startsWith("#") && !row[answerColumn]?.trim()))
+    .map((row, index) => {
+      const values = Object.fromEntries(headers.map((header, cellIndex) => [header, row[cellIndex] ?? ""]));
+      const pick = (...keys: string[]) => keys.map((key) => values[key]).find((value) => value?.trim()) ?? "";
+      const difficulty = readDifficulty(values.difficulty);
+      const type = readType(pick("type", "questiontype", "kind"));
 
-    return {
-      id: `csv-${index + 1}`,
-      question: cleanMultiline(values.question),
-      options,
-      correctAnswer: clean(values.correctanswer || values.answer).toUpperCase(),
-      explanation: clean(values.explanation),
-      topic: normalizeTopic(values.topic),
-      difficulty: normalizeDifficulty(values.difficulty),
-      source: "CSV",
-    };
-  });
+      return {
+        id: `csv-${index + 1}`,
+        type: type.value,
+        question: cleanMultiline(values.question),
+        options: optionKeys.map((key) => cleanMultiline(values[key])).filter(Boolean),
+        correctAnswer: clean(pick("correctanswer", "answer", "correct")),
+        explanation: cleanMultiline(values.explanation),
+        topic: normalizeTopic(values.topic),
+        difficulty: difficulty.value,
+        source: clean(pick("source")) || "CSV",
+        tags: splitTags(pick("tags", "tag")),
+        image: clean(pick("image", "imageurl")) || undefined,
+        verifyNote: cleanMultiline(pick("verifynote", "verify", "disputed", "caution")) || undefined,
+        parseIssues: [...type.issues, ...difficulty.issues],
+      };
+    });
 }
 
 // SECTION: JSON parser
@@ -69,18 +89,32 @@ export function parseJson(content: string): ParsedQuestion[] {
     const raw = JSON.parse(content) as Array<Record<string, unknown>>;
     if (!Array.isArray(raw)) return [];
 
-    return raw.map((item, index) => ({
-      id: `json-${index + 1}`,
-      question: clean(String(item.question ?? "")),
-      options: Array.isArray(item.options)
-        ? item.options.map(String)
-        : ["A", "B", "C", "D"].map((key) => String(item[`option_${key.toLowerCase()}`] ?? "")).filter(Boolean),
-      correctAnswer: clean(String(item.correctAnswer ?? item.correct_answer ?? item.answer ?? "")).toUpperCase(),
-      explanation: clean(String(item.explanation ?? "")),
-      topic: normalizeTopic(String(item.topic ?? "")),
-      difficulty: normalizeDifficulty(String(item.difficulty ?? "")),
-      source: "JSON",
-    }));
+    return raw.map((item, index) => {
+      const text = (value: unknown) => (value === undefined || value === null ? "" : String(value));
+      const answer = item.correctAnswer ?? item.correct_answer ?? item.answer ?? "";
+      const difficulty = readDifficulty(text(item.difficulty));
+      const type = readType(text(item.type ?? item.questionType ?? item.question_type));
+      const tags = Array.isArray(item.tags) ? item.tags.map(String) : splitTags(text(item.tags));
+
+      return {
+        id: `json-${index + 1}`,
+        type: type.value,
+        question: cleanMultiline(text(item.question)),
+        options: (Array.isArray(item.options)
+          ? item.options.map(text)
+          : optionLetters.map((letter) => text(item[`option_${letter.toLowerCase()}`]))
+        ).map(cleanMultiline).filter(Boolean),
+        correctAnswer: clean(Array.isArray(answer) ? answer.map(String).join(",") : text(answer)),
+        explanation: cleanMultiline(text(item.explanation)),
+        topic: normalizeTopic(text(item.topic)),
+        difficulty: difficulty.value,
+        source: clean(text(item.source)) || "JSON",
+        tags: tags.map(clean).filter(Boolean),
+        image: clean(text(item.image ?? item.imageUrl ?? item.image_url)) || undefined,
+        verifyNote: cleanMultiline(text(item.verifyNote ?? item.verify_note ?? item.verify)) || undefined,
+        parseIssues: [...type.issues, ...difficulty.issues],
+      };
+    });
   } catch {
     return [];
   }
@@ -95,135 +129,231 @@ export function parseText(content: string): ParsedQuestion[] {
     .filter(Boolean);
 
   return blocks.map((block, index) => {
-    const lines = block.split(/\r?\n/).map(clean).filter(Boolean);
+    const lines = block.split(/\r?\n/).map(trimEnd).filter((line) => line.trim());
     const questionLines: string[] = [];
     const options: string[] = [];
-    let correctAnswer = "";
-    let explanation = "";
-    let topic = "";
-    let difficulty = "";
+    const meta: Record<string, string> = {};
 
     for (const line of lines) {
-      const optionMatch = line.match(/^([A-Ea-e])[\).\-\s]+(.+)$/);
-      const metaMatch = line.match(/^([\w\s]+):\s*(.+)$/);
-      if (optionMatch) {
+      const trimmed = line.trim();
+      const optionMatch = trimmed.match(/^([A-Fa-f])[\).\-\s]+(.+)$/);
+      const metaMatch = trimmed.match(/^([\w\s]+):\s*(.+)$/);
+      const metaKey = metaMatch ? answerAliases[normalizeKey(metaMatch[1])] : undefined;
+      if (optionMatch && !metaKey) {
         options.push(clean(optionMatch[2]));
-      } else if (metaMatch) {
-        const key = answerAliases[normalizeKey(metaMatch[1])] ?? metaMatch[1];
-        if (key === "Answer") correctAnswer = clean(metaMatch[2]).toUpperCase();
-        else if (key === "Explanation") explanation = clean(metaMatch[2]);
-        else if (key === "Topic") topic = clean(metaMatch[2]);
-        else if (key === "Difficulty") difficulty = clean(metaMatch[2]);
-        else questionLines.push(line);
+      } else if (metaMatch && metaKey) {
+        meta[metaKey] = clean(metaMatch[2]);
       } else {
-        questionLines.push(line.replace(/^\d+\.\s*/, ""));
+        questionLines.push(questionLines.length ? line : line.replace(/^\s*\d+\.\s*/, ""));
       }
     }
 
+    const difficulty = readDifficulty(meta.Difficulty);
+    const type = readType(meta.Type ?? "");
     return {
       id: `txt-${index + 1}`,
-      question: clean(questionLines.join(" ")),
+      type: type.value,
+      question: cleanMultiline(questionLines.join("\n")),
       options,
-      correctAnswer,
-      explanation,
-      topic: normalizeTopic(topic),
-      difficulty: normalizeDifficulty(difficulty),
-      source: "TXT",
+      correctAnswer: meta.Answer ?? "",
+      explanation: meta.Explanation ?? "",
+      topic: normalizeTopic(meta.Topic ?? ""),
+      difficulty: difficulty.value,
+      source: meta.Source || "TXT",
+      tags: splitTags(meta.Tags ?? ""),
+      image: meta.Image || undefined,
+      verifyNote: meta.Verify || undefined,
+      parseIssues: [...type.issues, ...difficulty.issues],
     };
   });
 }
 
 // SECTION: GIFT parser
-// Reads Moodle-style GIFT blocks and maps correct options to A-E answer letters.
+// Reads Moodle-style GIFT blocks: multiple choice (one or several "=" answers, or positive "~%n%"
+// weights), true/false ({T}/{F}), numeric ({#55}) and short answer (only "=" lines).
 export function parseGift(content: string): ParsedQuestion[] {
-  const blocks = content.match(/(?:::.*?::)?[\s\S]*?\{[\s\S]*?\}/g) ?? [];
+  // Braces escaped as \{ \} belong to the text (code), not to the answer block.
+  const blocks = content.match(/(?:::.*?::)?(?:\\[\s\S]|[^{\\])*\{(?:\\[\s\S]|[^}\\])*\}/g) ?? [];
 
   return blocks.map((block, index) => {
-    const title = block.match(/::(.*?)::/)?.[1];
-    const stem = clean(block.replace(/::.*?::/, "").split("{")[0] ?? "");
-    const answerBlock = block.match(/\{([\s\S]*?)\}/)?.[1] ?? "";
-    const explanation = clean(answerBlock.match(/####\s*([^\n}]+)/)?.[1] ?? "");
-    const options: string[] = [];
-    let correctAnswer = "";
-
-    answerBlock
-      .split(/\r?\n/)
-      .map(clean)
-      .filter((line) => /^[~=]/.test(line))
-      .forEach((line) => {
-        const isCorrect = line.startsWith("=");
-        const option = clean(line.slice(1).replace(/#.*/, ""));
-        if (option) {
-          options.push(option);
-          if (isCorrect) correctAnswer = String.fromCharCode(64 + options.length);
-        }
-      });
-
-    return {
+    const rawTitle = block.match(/::(.*?)::/)?.[1];
+    const title = rawTitle === undefined ? undefined : unescapeGift(rawTitle);
+    const openBrace = findUnescaped(block, "{");
+    const stem = cleanMultiline(unescapeGift(block.slice(0, openBrace).replace(/::.*?::/, "")));
+    const answerBlock = block.slice(openBrace + 1, block.length - 1);
+    const explanation = cleanMultiline(unescapeGift(answerBlock.match(/####\s*([^\n]+)/)?.[1] ?? ""));
+    const body = answerBlock.replace(/####[^\n]*/, "").trim();
+    const base = {
       id: `gift-${index + 1}`,
       title,
       question: stem,
-      options,
-      correctAnswer,
       explanation,
       topic: title ? normalizeTopic(title) : "Unsorted",
-      difficulty: "Medium",
+      difficulty: "Medium" as Difficulty,
       source: "GIFT",
+    };
+
+    if (/^(T|TRUE|F|FALSE)$/i.test(body)) {
+      return { ...base, type: "single" as QuestionType, options: ["True", "False"], correctAnswer: /^T/i.test(body) ? "A" : "B" };
+    }
+    if (body.startsWith("#")) {
+      const values = body.slice(1).split(/\s*=\s*/).map((part) => part.split(":")[0].replace(/^#/, "").trim()).filter(Boolean);
+      return { ...base, type: "numeric" as QuestionType, options: [], correctAnswer: values.join("|") };
+    }
+
+    // Lines that do not start with ~ or = continue the previous answer.
+    const lines = body
+      .split(/\r?\n|\s+(?=(?<!\\)[~=])/)
+      .map(trimEnd)
+      .reduce<string[]>((all, line) => {
+        if (/^\s*[~=]/.test(line)) all.push(line.trim());
+        else if (all.length && line.trim()) all[all.length - 1] += `\n${line}`;
+        return all;
+      }, []);
+    const optionText = (line: string) => cleanMultiline(unescapeGift(stripGiftFeedback(line.slice(1).replace(/^%-?\d+(?:\.\d+)?%/, ""))));
+    if (lines.length && lines.every((line) => line.startsWith("="))) {
+      const values = lines.map(optionText).filter(Boolean);
+      if (values.length > 1 || !values.length) {
+        return { ...base, type: "text" as QuestionType, options: [], correctAnswer: values.join("|") };
+      }
+    }
+
+    const options: string[] = [];
+    const correct: string[] = [];
+    lines.forEach((line) => {
+      const weight = line.match(/^~%(-?\d+(?:\.\d+)?)%/);
+      const option = optionText(line);
+      if (!option) return;
+      options.push(option);
+      if (line.startsWith("=") || (weight && Number(weight[1]) > 0)) correct.push(optionLetters[options.length - 1] ?? "");
+    });
+
+    return {
+      ...base,
+      type: (correct.length > 1 ? "multiple" : "single") as QuestionType,
+      options,
+      correctAnswer: correct.join(","),
     };
   });
 }
 
-// SECTION: Import validation
-// Classifies parsed rows as valid, warning, or error before they can be committed to a bank.
-export function validateQuestion(question: ParsedQuestion, fallbackId: string): ImportRow {
-  const issues: string[] = [];
-  const normalizedOptions = question.options.map((option) => clean(option).toLowerCase());
-  const duplicateOptions = normalizedOptions.filter((option, index) => option && normalizedOptions.indexOf(option) !== index);
-
-  if (!question.question) issues.push("Missing question text");
-  if (question.options.length < 2) issues.push("Too few answer options");
-  if (!question.correctAnswer) issues.push("Missing correct answer");
-  if (question.correctAnswer && !/^[A-E]$/.test(question.correctAnswer)) issues.push("Correct answer must be A-E");
-  if (question.correctAnswer && question.options.length && answerIndex(question.correctAnswer) >= question.options.length) {
-    issues.push("Correct answer does not match an option");
+function findUnescaped(text: string, char: string) {
+  for (let index = 0; index < text.length; index += 1) {
+    if (text[index] === "\\") index += 1;
+    else if (text[index] === char) return index;
   }
-  if (duplicateOptions.length > 0) issues.push("Duplicate option text");
-  if (!question.explanation) issues.push("Missing explanation");
-  if (!question.topic) issues.push("Missing topic");
+  return -1;
+}
 
-  const hasError = issues.some((issue) =>
-    ["Missing question text", "Too few answer options", "Missing correct answer", "Correct answer must be A-E", "Correct answer does not match an option"].includes(issue),
-  );
+// Removes "#feedback" after an answer while keeping escaped \# characters.
+function stripGiftFeedback(value: string) {
+  const index = findUnescaped(value, "#");
+  return index < 0 ? value : value.slice(0, index);
+}
+
+// Left-to-right so "\\n" (an escaped backslash before n, as in code) stays a backslash and n.
+function unescapeGift(value: string) {
+  return value.replace(/\\([\s\S])/g, (_match, char: string) => (char === "n" ? "\n" : char));
+}
+
+// SECTION: Import validation
+// Infers the question type, normalizes the answer, and classifies rows as valid, warning, or error
+// before they can be committed to a bank.
+const blockingIssues = new Set([
+  "Missing question text",
+  "Too few answer options",
+  "Too many answer options",
+  "Missing correct answer",
+  "Correct answer must be option letters (A-F)",
+  "Correct answer does not match an option",
+  "Numeric answer must be a number",
+]);
+
+export function inferQuestionType(question: Pick<ParsedQuestion, "type" | "options" | "correctAnswer">): QuestionType {
+  if (question.type) return question.type;
+  const letters = answerLetters(question.correctAnswer);
+  if (!question.options.length && question.correctAnswer.trim()) {
+    return answerAlternatives(question.correctAnswer).every((value) => parseNumber(value) !== null) ? "numeric" : "text";
+  }
+  return letters.length > 1 ? "multiple" : "single";
+}
+
+export function validateQuestion(question: ParsedQuestion, fallbackId: string): ImportRow {
+  const issues: string[] = [...(question.parseIssues ?? [])];
+  const type = inferQuestionType(question);
+  const options = question.options.map(cleanMultiline).filter(Boolean);
+  const rawAnswer = clean(question.correctAnswer);
+  let correctAnswer = rawAnswer;
+
+  if (!question.question.trim()) issues.push("Missing question text");
+  if (!rawAnswer) issues.push("Missing correct answer");
+
+  if (isChoiceType(type)) {
+    const normalizedOptions = options.map((option) => clean(option).toLowerCase());
+    const hasDuplicates = normalizedOptions.some((option, index) => normalizedOptions.indexOf(option) !== index);
+    const letters = answerLetters(rawAnswer);
+    if (options.length < 2) issues.push("Too few answer options");
+    if (options.length > maxOptions) issues.push("Too many answer options");
+    if (rawAnswer && !letters.length) issues.push("Correct answer must be option letters (A-F)");
+    if (letters.some((letter) => letterToIndex(letter) >= options.length)) issues.push("Correct answer does not match an option");
+    if (type === "single" && letters.length > 1) issues.push("Several correct letters given; imported as select all that apply");
+    if (hasDuplicates) issues.push("Duplicate option text");
+    if (letters.length) correctAnswer = letters.join(",");
+  } else {
+    if (options.length) issues.push(`Options are ignored for ${type} questions`);
+    if (type === "numeric" && rawAnswer && answerAlternatives(rawAnswer).some((value) => parseNumber(value) === null)) {
+      issues.push("Numeric answer must be a number");
+    }
+  }
+
+  if (!question.explanation.trim()) issues.push("Missing explanation");
+  if (!question.topic.trim()) issues.push("Missing topic");
+  if (question.image && !isWebImage(question.image)) issues.push("Image must be a web address (https://) or data URL");
+
+  const finalType: QuestionType = type === "single" && answerLetters(rawAnswer).length > 1 ? "multiple" : type;
+  const { parseIssues: _parseIssues, ...rest } = question;
 
   return {
-    ...question,
+    ...rest,
     id: question.id || fallbackId,
+    type: finalType,
     question: cleanMultiline(question.question),
-    options: question.options.map(clean),
-    correctAnswer: clean(question.correctAnswer).toUpperCase(),
-    explanation: clean(question.explanation),
+    options: isChoiceType(finalType) ? options : [],
+    correctAnswer,
+    explanation: cleanMultiline(question.explanation),
     topic: normalizeTopic(question.topic || "Unsorted"),
-    status: hasError ? "error" : issues.length ? "warning" : "valid",
+    status: issues.some((issue) => blockingIssues.has(issue)) ? "error" : issues.length ? "warning" : "valid",
     issues,
   };
 }
 
 // SECTION: Normalization helpers
-// Keeps topic casing, difficulty values, CSV cells, and answer indexes consistent.
-export function normalizeTopic(topic: string) {
-  const cleaned = clean(topic);
-  if (!cleaned) return "";
-  return cleaned
-    .split(/\s+/)
-    .map((word) => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase())
-    .join(" ");
+// Topics keep the author's casing (IPC stays IPC, fork() stays fork()); only whitespace is tidied.
+export function normalizeTopic(topic: string = "") {
+  return clean(topic);
 }
 
-function normalizeDifficulty(value: string): Difficulty {
+function readDifficulty(value: string = ""): { value: Difficulty; issues: string[] } {
   const cleaned = clean(value).toLowerCase();
-  if (cleaned.startsWith("h")) return "Hard";
-  if (cleaned.startsWith("m")) return "Medium";
-  return "Easy";
+  if (cleaned === "easy" || cleaned === "e") return { value: "Easy", issues: [] };
+  if (cleaned === "medium" || cleaned === "m" || cleaned === "med") return { value: "Medium", issues: [] };
+  if (cleaned === "hard" || cleaned === "h") return { value: "Hard", issues: [] };
+  if (!cleaned) return { value: "Easy", issues: ["Missing difficulty; set to Easy"] };
+  return { value: "Easy", issues: [`Difficulty "${clean(value)}" not recognized; set to Easy`] };
+}
+
+function readType(value: string): { value?: QuestionType; issues: string[] } {
+  const cleaned = clean(value).toLowerCase().replace(/[^a-z]/g, "");
+  if (!cleaned) return { issues: [] };
+  if (["single", "mcq", "choice", "singlechoice", "multiplechoice"].includes(cleaned)) return { value: "single", issues: [] };
+  if (["multiple", "multi", "selectall", "selectallthatapply", "checkbox", "multipleanswer", "multipleanswers"].includes(cleaned)) return { value: "multiple", issues: [] };
+  if (["numeric", "number", "numerical"].includes(cleaned)) return { value: "numeric", issues: [] };
+  if (["text", "short", "shortanswer", "fillin", "fillintheblank"].includes(cleaned)) return { value: "text", issues: [] };
+  return { issues: [`Question type "${clean(value)}" not recognized; type inferred from the answer`] };
+}
+
+function splitTags(value: string = "") {
+  return value.split(/[;,|]/).map(clean).filter(Boolean);
 }
 
 function splitCsv(content: string) {
@@ -235,17 +365,17 @@ function splitCsv(content: string) {
   for (let index = 0; index < content.length; index += 1) {
     const char = content[index];
     const next = content[index + 1];
-    if (char === '"' && next === '"') {
+    if (char === '"' && inQuotes && next === '"') {
       cell += '"';
       index += 1;
     } else if (char === '"') {
       inQuotes = !inQuotes;
     } else if (char === "," && !inQuotes) {
-      row.push(cleanCsvCell(cell));
+      row.push(cell);
       cell = "";
     } else if ((char === "\n" || char === "\r") && !inQuotes) {
       if (char === "\r" && next === "\n") index += 1;
-      row.push(cleanCsvCell(cell));
+      row.push(cell);
       rows.push(row);
       row = [];
       cell = "";
@@ -254,35 +384,67 @@ function splitCsv(content: string) {
     }
   }
 
-  row.push(cleanCsvCell(cell));
+  row.push(cell);
   rows.push(row);
   return rows;
-}
-
-function answerIndex(answer: string) {
-  return answer.charCodeAt(0) - 65;
 }
 
 function normalizeKey(value: string) {
   return clean(value).toLowerCase().replace(/[^a-z0-9]/g, "");
 }
 
-// Missing CSV columns normalize to empty values so validation can report them.
+// Single-line fields (answers, topics, tags): collapse all whitespace.
 function clean(value: string = "") {
   return value.replace(/\s+/g, " ").trim();
 }
 
-function cleanCsvCell(value: string) {
-  return value.trim();
+function trimEnd(value: string) {
+  return value.replace(/\s+$/, "");
 }
 
-function cleanMultiline(value: string = "") {
-  return value
-    .replace(/\\r\\n|\\n|\\r/g, "\n")
-    .replace(/\r\n?/g, "\n")
+// Multi-line fields (questions, options, explanations): keep line breaks and leading indentation so code
+// survives. Literal "\n" sequences are turned into line breaks only when the text has no real line breaks,
+// and never inside string literals, so printf("a\n") stays intact.
+export function cleanMultiline(value: string = "") {
+  let text = value.replace(/\r\n?/g, "\n");
+  if (!text.includes("\n")) text = unescapeLineBreaks(text);
+  const result = text
     .split("\n")
-    .map((line) => clean(line))
+    .map(trimEnd)
     .join("\n")
     .replace(/\n{3,}/g, "\n\n")
-    .trim();
+    .replace(/^\n+|\n+$/g, "");
+  return result.includes("\n") ? result : result.trim();
+}
+
+// Only double-quoted string literals are protected; apostrophes in prose ("process's") are left alone.
+function unescapeLineBreaks(text: string) {
+  let result = "";
+  let inString = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    const next = text[index + 1];
+    if (inString) {
+      if (char === "\\" && next !== undefined) {
+        result += char + next;
+        index += 1;
+        continue;
+      }
+      if (char === '"') inString = false;
+      result += char;
+    } else if (char === '"') {
+      inString = true;
+      result += char;
+    } else if (char === "\\" && (next === "n" || next === "r")) {
+      if (next === "n") result += "\n";
+      index += 1;
+      if (next === "r" && text[index + 1] === "\\" && text[index + 2] === "n") {
+        result += "\n";
+        index += 2;
+      }
+    } else {
+      result += char;
+    }
+  }
+  return result;
 }

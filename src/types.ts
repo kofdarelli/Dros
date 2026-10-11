@@ -4,11 +4,15 @@ export type Difficulty = "Easy" | "Medium" | "Hard";
 
 export type ImportStatus = "valid" | "warning" | "error";
 
+// single: one correct option · multiple: select all that apply · numeric/text: typed answer, no options.
+export type QuestionType = "single" | "multiple" | "numeric" | "text";
+
 // SECTION: Question import models
 // ParsedQuestion is raw parser output; ImportRow adds validation status and issues.
 export type ParsedQuestion = {
   id: string;
   title?: string;
+  type?: QuestionType;
   question: string;
   options: string[];
   correctAnswer: string;
@@ -17,6 +21,11 @@ export type ParsedQuestion = {
   difficulty: Difficulty;
   source?: string;
   tags?: string[];
+  image?: string;
+  // Shown as a "verify" badge when the marked answer is disputed or uncertain.
+  verifyNote?: string;
+  // Parser-level problems (unknown type, unrecognized difficulty) merged into validation issues.
+  parseIssues?: string[];
 };
 
 export type ImportRow = ParsedQuestion & {
@@ -65,6 +74,8 @@ export type StudyQuestion = ParsedQuestion & {
   guessed: boolean;
   averageTime: number;
   favorite?: boolean;
+  // Set for questions added through an import, so "roll back imports" can find them.
+  imported?: boolean;
   note?: string;
   lastReviewedAt?: string;
 };

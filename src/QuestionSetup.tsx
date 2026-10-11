@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
-import { aiPromptTemplate, csvTemplate } from "./data";
+import { formatCorrectAnswer, isCorrectOption, questionType, typeLabel } from "./answers";
+import { csvTemplate, promptTemplates, type PromptTemplateId } from "./data";
 import { parseImport } from "./importers";
 import { readLocal, writeLocal, useSpotlight } from "./onboarding";
 import type { CourseProject, ImportRow, QuestionBank } from "./types";
 
-type Draft = { step: number; text: string; file: string; name: string; bankId: string; added: number };
+type Draft = { step: number; text: string; file: string; name: string; bankId: string; added: number; prompt?: PromptTemplateId };
 const draftKey = "dros:question-setup:v1";
 const emptyDraft: Draft = { step: 0, text: "", file: "", name: "", bankId: "", added: 0 };
 const sampleQuestions = `${csvTemplate}
@@ -18,6 +19,15 @@ const tips = [
   ["04 · Check before saving", "Review the questions and explanations. Fix any errors before saving. Then click Save questions to add them to your bank."],
   ["05 · Try your first question", "Your questions are saved. Start practice, choose an answer, and read its explanation."],
 ];
+
+// Pasted text has no file name. A CSV header or JSON array wins before the GIFT check, because code in
+// CSV questions (int main() { x = 1; }) also contains braces and "=".
+function guessPastedFormat(text: string) {
+  const firstLine = text.trimStart().split(/\r?\n/, 1)[0].toLowerCase();
+  if (firstLine.includes("correct_answer") || /^question\s*,/.test(firstLine)) return "questions.csv";
+  if (text.trimStart().startsWith("[")) return "questions.json";
+  return /::.*::|\{[\s\S]*[=~]/.test(text) ? "questions.gift" : "questions.txt";
+}
 
 // SECTION: One continuous prepare-to-practice workflow
 // Drafts survive navigation/reloads; imports become real data only after an explicit save.
@@ -36,14 +46,15 @@ export function QuestionSetup(props: {
   const [busy, setBusy] = useState(false);
   const patch = (values: Partial<Draft>) => setDraft(current => ({ ...current, ...values }));
   useEffect(() => writeLocal(draftKey, draft), [draft]);
-  const rows = draft.step === 3 ? parseImport(draft.file || (/::.*::|\{[\s\S]*[=~]/.test(draft.text) ? "questions.gift" : "questions.txt"), draft.text) : [];
+  const rows = draft.step === 3 ? parseImport(draft.file || guessPastedFormat(draft.text), draft.text) : [];
   const errors = rows.filter(row => row.status === "error").length;
   const warnings = rows.filter(row => row.status === "warning").length;
   const bank = props.banks.find(item => item.id === draft.bankId);
   useSpotlight(props.guided, "#setup-action", tips[draft.step][0], tips[draft.step][1], props.onPause);
   const go = (step: number) => { patch({ step }); setMessage(""); };
+  const prompt = promptTemplates.find(item => item.id === draft.prompt) ?? promptTemplates[0];
   const copy = async () => {
-    try { await navigator.clipboard.writeText(aiPromptTemplate); go(1); }
+    try { await navigator.clipboard.writeText(prompt.text); go(1); }
     catch { setMessage("Clipboard access was blocked. Select and copy the prompt below, then confirm you copied it."); }
   };
   const loadFile = async (file?: File) => {
@@ -61,11 +72,12 @@ export function QuestionSetup(props: {
       <p className="section-label">Step {draft.step + 1} of 5</p>
       {draft.step === 0 && <>
         <h2>Start with your learning material</h2><p>Use this prompt with your notes in an AI tool of your choice. Bring the CSV response back here. Already have questions? You can import them directly.</p>
+        <fieldset className="setup-prompt-choice"><legend>Which prompt?</legend>{promptTemplates.map(item => <label key={item.id} className={item.id === prompt.id ? "selected" : ""}><input type="radio" name="setup-prompt" checked={item.id === prompt.id} onChange={() => patch({ prompt: item.id })} /><span><strong>{item.label}</strong><small>{item.description}</small></span></label>)}</fieldset>
         <div id="setup-action" className="setup-action"><button className="button primary" onClick={copy}>Copy prompt <span aria-hidden="true">↗</span></button>
           {!props.guided && <button className="button secondary" onClick={() => go(1)}>I already have questions</button>}
-          {message && <><p role="status">{message}</p><textarea readOnly aria-label="Prompt to copy manually" value={aiPromptTemplate} onFocus={event => event.target.select()} /><button className="button secondary" onClick={() => go(1)}>I copied the prompt manually</button></>}
+          {message && <><p role="status">{message}</p><textarea readOnly aria-label="Prompt to copy manually" value={prompt.text} onFocus={event => event.target.select()} /><button className="button secondary" onClick={() => go(1)}>I copied the prompt manually</button></>}
         </div>
-        <details className="setup-details"><summary>Read the prompt</summary><pre>{aiPromptTemplate}</pre></details>
+        <details className="setup-details"><summary>Read the prompt</summary><pre>{prompt.text}</pre></details>
         <p className="setup-note">You’ll check the questions before saving. AI answers can need corrections.</p>
       </>}
       {draft.step === 1 && <>
@@ -91,7 +103,7 @@ export function QuestionSetup(props: {
       </>}
       {draft.step === 3 && <>
         <h2>Check your questions</h2><p>{rows.length} questions · {errors} errors · {warnings} warnings. Read the answers and explanations before saving.</p>
-        <div className="setup-preview">{rows.map((row, index) => <article key={`${row.id}-${index}`}><strong>{index + 1}. {row.question || "Missing question text"}</strong><ol type="A">{row.options.map((option, i) => <li key={i}>{option}{row.correctAnswer === String.fromCharCode(65 + i) ? " ✓" : ""}</li>)}</ol><p><b>Explanation:</b> {row.explanation || "Not provided"}</p>{row.issues.map(issue => <p className="setup-issue" key={issue}>{issue}</p>)}</article>)}</div>
+        <div className="setup-preview">{rows.map((row, index) => <article key={`${row.id}-${index}`}><strong className="question-text">{index + 1}. {row.question || "Missing question text"}</strong><p className="setup-meta">{typeLabel(questionType(row))}{row.source ? ` · ${row.source}` : ""}</p>{row.image && <img className="question-image" src={row.image} alt="" />}{row.options.length > 0 ? <ol type="A">{row.options.map((option, i) => <li key={i} className="option-text">{option}{isCorrectOption(row, i) ? " ✓" : ""}</li>)}</ol> : <p><b>Answer:</b> {formatCorrectAnswer(row) || "Missing"}</p>}<p><b>Explanation:</b> {row.explanation || "Not provided"}</p>{row.verifyNote && <p className="verify-note"><b>Verify:</b> {row.verifyNote}</p>}{row.issues.map(issue => <p className="setup-issue" key={issue}>{issue}</p>)}</article>)}</div>
         <div id="setup-action" className="setup-action"><p>{!bank ? "Choose a bank before saving." : !rows.length ? "No questions found. Add question rows below the CSV header, or check the format of your text." : errors ? "Fix the errors in your question text, then validate again." : `Ready to save to ${bank.name}.`}</p><button className="button primary" disabled={!bank || !rows.length || errors > 0} onClick={() => { const added = props.onSave(draft.bankId, rows); if (added) patch({ step: 4, added, text: "" }); }}>Save {rows.length} questions</button><button className="button secondary" onClick={() => go(2)}>Edit question text</button>{!bank && <button className="button secondary" onClick={() => go(1)}>Choose a bank</button>}</div>
       </>}
       {draft.step === 4 && <>

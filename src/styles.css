@@ -2227,3 +2227,153 @@ button:focus-visible, summary:focus-visible, a:focus-visible { outline: 3px soli
 }
 .theme-dark .button.primary { background: #0f766e; color: #fff; }
 .theme-dark .setup-steps [aria-current] > span, .theme-dark .setup-steps .done > span { color: #16382d; }
+
+/* SECTION: Question types, code-preserving text, and provenance
+   Question and option text keep line breaks and indentation so code snippets stay readable. */
+.question-text,
+.option-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 4;
+}
+
+.option-text {
+  min-width: 0;
+  flex: 1;
+}
+
+.answer-option span {
+  flex: 0 0 auto;
+}
+
+.answer-option:disabled {
+  cursor: default;
+}
+
+.question-meta,
+.setup-meta {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.question-image {
+  display: block;
+  max-width: 100%;
+  max-height: 420px;
+  margin: 14px 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  object-fit: contain;
+}
+
+.verify-note {
+  margin: 10px 0 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+.setup-preview .verify-note {
+  color: var(--amber);
+}
+
+.submit-answer {
+  justify-self: start;
+}
+
+.typed-answer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+  margin: 18px 0;
+}
+
+.typed-answer label {
+  display: grid;
+  flex: 1 1 240px;
+  gap: 6px;
+  font-weight: 700;
+}
+
+.correct-letters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.correct-letters label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.code-friendly {
+  tab-size: 4;
+}
+
+.setup-prompt-choice {
+  display: grid;
+  gap: 10px;
+  margin: 18px 0;
+  padding: 0;
+  border: 0;
+}
+
+.setup-prompt-choice legend {
+  margin-bottom: 8px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.setup-prompt-choice label {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.setup-prompt-choice label.selected {
+  border-color: var(--teal);
+  background: var(--teal-soft);
+}
+
+.setup-prompt-choice span {
+  display: grid;
+  gap: 2px;
+}
+
+.setup-prompt-choice small {
+  color: var(--muted);
+}
+
+.theme-dark .verify-note {
+  background: rgba(143, 92, 20, 0.22);
+  color: #f3c77a;
+}
+
+.theme-dark .setup-prompt-choice label.selected {
+  background: rgba(15, 118, 110, 0.22);
+}
+
+.form-grid textarea {
+  min-height: 64px;
+}
+
+.correct-letters legend {
+  padding: 0 4px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 800;
+}
