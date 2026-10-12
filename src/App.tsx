@@ -1,3 +1,5 @@
+import { QuestionBankUpdate } from "./QuestionBankUpdate";
+import { applyQuestionUpdates, planQuestionUpdates } from "./questionUpdates";
 import { CheckpointAnswer, VisualExplanation } from "./CodePractice";
 import { checkpointLabels, checkpointIssues, type CheckpointMode } from "./codeLearning";
 import { QuestionContent, AnswerContent } from "./QuestionContent";
@@ -863,6 +865,18 @@ function App() {
     setExportMessage(`${formatName} is not available for download yet.`);
   };
 
+  const updateQuestionContent = async (text: string) => {
+    const plan = planQuestionUpdates(text, questionList);
+    const updated = applyQuestionUpdates(questionList, plan);
+    if (!plan.updates.length) return "All questions are already current.";
+    await saveStoredValue("studyvault:before-content-update", { questions: questionList, banks: bankList, savedAt: new Date().toISOString() });
+    await saveStoredValue(storageKeys.questions, updated);
+    updateQuestionsAndBanks(() => updated);
+    setActiveQuiz(null);
+    setVersionHistory(current => [{ version: `v${current.length + 1}`, change: `Updated content for ${plan.updates.length} questions; preserved study history.`, author: "Question update", date: formatShortDate(new Date()) }, ...current].slice(0, 12));
+    return `Updated ${plan.updates.length} questions. Your notes and study progress were kept.`;
+  };
+
   const inviteShareGroup = () => {
     setShareTargets((current) => [
       ...current,
@@ -1106,6 +1120,8 @@ function App() {
             onInviteGroup={inviteShareGroup}
             onMergeDuplicate={mergeDuplicate}
             onExportFormat={downloadExportFormat}
+            questions={questionList}
+            onUpdateQuestions={updateQuestionContent}
           />
         )}
         {activePage === "Settings" && (
@@ -2427,6 +2443,8 @@ function EditorPage({
 }
 
 function ToolsPage({
+  questions,
+  onUpdateQuestions,
   duplicateCandidates,
   examConfig,
   exportMessage,
@@ -2440,6 +2458,8 @@ function ToolsPage({
   onInviteGroup,
   onMergeDuplicate,
 }: {
+  questions: StudyQuestion[];
+  onUpdateQuestions: (text: string) => Promise<string>;
   duplicateCandidates: DuplicateCandidate[];
   examConfig: ExamConfig;
   exportMessage: string;
@@ -2459,6 +2479,7 @@ function ToolsPage({
 
   return (
     <div className="dashboard-grid tools-grid">
+      <QuestionBankUpdate questions={questions} onApply={onUpdateQuestions} />
       <section className="panel duplicate-panel">
         <div className="panel-heading">
           <div>

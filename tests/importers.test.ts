@@ -237,3 +237,31 @@ test("real RR questions produce the worked schedule, including mathematical q", 
   assert.equal(b.kind,"rr"); if(b.kind === "rr") assert.deepEqual(b.processes.map(p=>p.waiting),[16,2,16,15,11]);
   assert.equal(learningModel({question:'```c\nint main() {\n printf("pipe(fd) fork()");\n}\n```'}),undefined);
 });
+
+
+import { planQuestionUpdates, applyQuestionUpdates } from "../src/questionUpdates";
+import type { StudyQuestion } from "../src/types";
+const updateOriginal: StudyQuestion = { id:"q1", bankId:"bank1", question:"Original question?", type:"single", options:["Yes","No"], correctAnswer:"A", explanation:"Old explanation.", topic:"IPC", difficulty:"Easy", timesSeen:7, timesWrong:2, guessed:true, dueToday:true, averageTime:8, note:"My notes", favorite:true, lastReviewedAt:"2026-10-12" };
+const updateRecord = { id:"q1", bankId:"bank1", expectedQuestion:"Original question?", content:{ question:"Improved question?", type:"numeric", options:[], correctAnswer:"2", explanation:"Improved explanation.", topic:"IPC", difficulty:"Easy", checkpoint:null } };
+const updateFile = (updates:unknown[]) => JSON.stringify({app:"Dros",kind:"question-content-update",version:1,updates});
+test("in-place question updates preserve identities, study history, notes, and favorites", () => {
+  const plan=planQuestionUpdates(updateFile([updateRecord]),[updateOriginal]);assert.deepEqual(plan.issues,[]);
+  const [updated]=applyQuestionUpdates([updateOriginal],plan);
+  assert.equal(updated.question,"Improved question?");assert.equal(updated.type,"numeric");
+  for(const k of ["id","bankId","timesSeen","timesWrong","guessed","dueToday","averageTime","note","favorite","lastReviewedAt"] as const) assert.equal(updated[k],updateOriginal[k]);
+  assert.equal(planQuestionUpdates(updateFile([updateRecord]),[updated]).unchanged,1);
+});
+test("updates reject wrong banks, unknown IDs, conflicting edits, duplicates, and malformed content", () => {
+  for(const records of [[{...updateRecord,bankId:"other"}],[{...updateRecord,id:"other"}],[{...updateRecord,expectedQuestion:"Outdated question?"}],[updateRecord,updateRecord],[{...updateRecord,content:{...updateRecord.content,checkpoint:"line",correctAnswer:"99"}}],[{...updateRecord,content:{...updateRecord.content,tags:[{}]}}]]) {
+    const plan=planQuestionUpdates(updateFile(records),[updateOriginal]);assert(plan.issues.length>0);assert.throws(()=>applyQuestionUpdates([updateOriginal],plan));
+  }
+});
+test("content files cannot overwrite question identity or private study fields", () => {
+  const plan=planQuestionUpdates(updateFile([{...updateRecord,content:{...updateRecord.content,id:"evil",bankId:"evil",timesSeen:0,note:"overwrite"}}]),[updateOriginal]);
+  const [updated]=applyQuestionUpdates([updateOriginal],plan);assert.equal(updated.id,"q1");assert.equal(updated.timesSeen,7);assert.equal(updated.note,"My notes");
+});
+test("updates are rechecked if the bank changes after preview", () => {
+  const plan=planQuestionUpdates(updateFile([updateRecord]),[updateOriginal]);
+  assert.throws(()=>applyQuestionUpdates([{...updateOriginal,question:"Edited since preview"}],plan));
+  const [updated]=applyQuestionUpdates([{...updateOriginal,timesSeen:8}],plan);assert.equal(updated.timesSeen,8);
+});

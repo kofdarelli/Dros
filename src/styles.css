@@ -2469,3 +2469,6 @@ button:focus-visible, summary:focus-visible, a:focus-visible { outline: 3px soli
 
 .theme-dark .learning-visual { --ink: #e5efec; --muted: #a6bbb2; --soft: #233b31; --line: #3b554a; --teal-soft: #29483c; --teal: #6acdb6; }
 .theme-dark .learning-visual p, .theme-dark .learning-visual strong { color: var(--ink); }
+
+.question-bank-update label { display: grid; gap: 8px; margin: 16px 0; }
+.question-bank-update p { overflow-wrap: anywhere; }
