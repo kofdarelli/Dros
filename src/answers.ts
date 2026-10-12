@@ -1,3 +1,4 @@
+import { normalizeOutput, normalizeStatement } from "./codeLearning";
 import type { ParsedQuestion, QuestionType } from "./types";
 
 // SECTION: Answer model
@@ -6,7 +7,7 @@ import type { ParsedQuestion, QuestionType } from "./types";
 export const optionLetters = ["A", "B", "C", "D", "E", "F"];
 export const maxOptions = optionLetters.length;
 
-type AnswerShape = Pick<ParsedQuestion, "type" | "options" | "correctAnswer">;
+type AnswerShape = Pick<ParsedQuestion, "type" | "options" | "correctAnswer" | "checkpoint">;
 
 export function questionType(question: Pick<ParsedQuestion, "type">): QuestionType {
   return question.type ?? "single";
@@ -68,6 +69,8 @@ function normalizeText(value: string) {
 // Choice answers must match the full set of correct letters; numeric answers compare by value; text is case-insensitive.
 export function isResponseCorrect(question: AnswerShape, response: string | undefined) {
   if (!response) return false;
+  if (question.checkpoint === "fill") return normalizeStatement(response) === normalizeStatement(question.correctAnswer);
+  if (question.checkpoint === "output") return normalizeOutput(response) === normalizeOutput(question.correctAnswer);
   const type = questionType(question);
   if (isChoiceType(type)) {
     const expected = normalizeChoiceAnswer(question.correctAnswer);
@@ -93,6 +96,7 @@ export function toggleResponseLetter(response: string, letter: string) {
 
 // SECTION: Display helpers
 export function formatCorrectAnswer(question: AnswerShape) {
+  if (question.checkpoint) return question.correctAnswer;
   const type = questionType(question);
   if (isChoiceType(type)) return answerLetters(question.correctAnswer).join(", ");
   return answerAlternatives(question.correctAnswer).join(" or ");

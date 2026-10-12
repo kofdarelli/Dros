@@ -1,3 +1,4 @@
+import { checkpointIssues, readCheckpoint } from "./codeLearning";
 import { answerAlternatives, answerLetters, isChoiceType, isWebImage, letterToIndex, maxOptions, optionLetters, parseNumber } from "./answers";
 import type { Difficulty, ImportRow, ParsedQuestion, QuestionType } from "./types";
 
@@ -63,13 +64,15 @@ export function parseCsv(content: string): ParsedQuestion[] {
       const pick = (...keys: string[]) => keys.map((key) => values[key]).find((value) => value?.trim()) ?? "";
       const difficulty = readDifficulty(values.difficulty);
       const type = readType(pick("type", "questiontype", "kind"));
+      const checkpoint = readCheckpoint(pick("checkpoint"));
 
       return {
         id: `csv-${index + 1}`,
         type: type.value,
+        checkpoint,
         question: cleanMultiline(values.question),
         options: optionKeys.map((key) => cleanMultiline(values[key])).filter(Boolean),
-        correctAnswer: clean(pick("correctanswer", "answer", "correct")),
+        correctAnswer: checkpoint ? pick("correctanswer", "answer", "correct").replace(/\r\n?/g, "\n") : clean(pick("correctanswer", "answer", "correct")),
         explanation: cleanMultiline(values.explanation),
         topic: normalizeTopic(values.topic),
         difficulty: difficulty.value,
@@ -77,7 +80,7 @@ export function parseCsv(content: string): ParsedQuestion[] {
         tags: splitTags(pick("tags", "tag")),
         image: clean(pick("image", "imageurl")) || undefined,
         verifyNote: cleanMultiline(pick("verifynote", "verify", "disputed", "caution")) || undefined,
-        parseIssues: [...type.issues, ...difficulty.issues],
+        parseIssues: [...type.issues, ...difficulty.issues, ...(pick("checkpoint") && !checkpoint ? ["Unknown code checkpoint mode"] : [])],
       };
     });
 }
@@ -94,17 +97,19 @@ export function parseJson(content: string): ParsedQuestion[] {
       const answer = item.correctAnswer ?? item.correct_answer ?? item.answer ?? "";
       const difficulty = readDifficulty(text(item.difficulty));
       const type = readType(text(item.type ?? item.questionType ?? item.question_type));
+      const checkpoint = readCheckpoint(item.checkpoint);
       const tags = Array.isArray(item.tags) ? item.tags.map(String) : splitTags(text(item.tags));
 
       return {
         id: `json-${index + 1}`,
         type: type.value,
+        checkpoint,
         question: cleanMultiline(text(item.question)),
         options: (Array.isArray(item.options)
           ? item.options.map(text)
           : optionLetters.map((letter) => text(item[`option_${letter.toLowerCase()}`]))
         ).map(cleanMultiline).filter(Boolean),
-        correctAnswer: clean(Array.isArray(answer) ? answer.map(String).join(",") : text(answer)),
+        correctAnswer: checkpoint ? text(answer).replace(/\r\n?/g, "\n") : clean(Array.isArray(answer) ? answer.map(String).join(",") : text(answer)),
         explanation: cleanMultiline(text(item.explanation)),
         topic: normalizeTopic(text(item.topic)),
         difficulty: difficulty.value,
@@ -112,7 +117,7 @@ export function parseJson(content: string): ParsedQuestion[] {
         tags: tags.map(clean).filter(Boolean),
         image: clean(text(item.image ?? item.imageUrl ?? item.image_url)) || undefined,
         verifyNote: cleanMultiline(text(item.verifyNote ?? item.verify_note ?? item.verify)) || undefined,
-        parseIssues: [...type.issues, ...difficulty.issues],
+        parseIssues: [...type.issues, ...difficulty.issues, ...(item.checkpoint && !checkpoint ? ["Unknown code checkpoint mode"] : [])],
       };
     });
   } catch {
@@ -282,7 +287,7 @@ export function validateQuestion(question: ParsedQuestion, fallbackId: string): 
   const issues: string[] = [...(question.parseIssues ?? [])];
   const type = inferQuestionType(question);
   const options = question.options.map(cleanMultiline).filter(Boolean);
-  const rawAnswer = clean(question.correctAnswer);
+  const rawAnswer = question.checkpoint ? question.correctAnswer.replace(/\r\n?/g, "\n") : clean(question.correctAnswer);
   let correctAnswer = rawAnswer;
 
   if (!question.question.trim()) issues.push("Missing question text");
@@ -311,6 +316,8 @@ export function validateQuestion(question: ParsedQuestion, fallbackId: string): 
   if (question.image && !isWebImage(question.image)) issues.push("Image must be a web address (https://) or data URL");
 
   const finalType: QuestionType = type === "single" && answerLetters(rawAnswer).length > 1 ? "multiple" : type;
+  const checkpointErrors = checkpointIssues({ ...question, type: finalType, correctAnswer });
+  issues.push(...checkpointErrors);
   const { parseIssues: _parseIssues, ...rest } = question;
 
   return {
@@ -322,7 +329,7 @@ export function validateQuestion(question: ParsedQuestion, fallbackId: string): 
     correctAnswer,
     explanation: cleanMultiline(question.explanation),
     topic: normalizeTopic(question.topic || "Unsorted"),
-    status: issues.some((issue) => blockingIssues.has(issue)) ? "error" : issues.length ? "warning" : "valid",
+    status: checkpointErrors.length || issues.includes("Unknown code checkpoint mode") || issues.some((issue) => blockingIssues.has(issue)) ? "error" : issues.length ? "warning" : "valid",
     issues,
   };
 }

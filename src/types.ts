@@ -13,6 +13,7 @@ export type ParsedQuestion = {
   id: string;
   title?: string;
   type?: QuestionType;
+  checkpoint?: "fill" | "line" | "output";
   question: string;
   options: string[];
   correctAnswer: string;

@@ -1,3 +1,7 @@
+import { CheckpointAnswer, VisualExplanation } from "./CodePractice";
+import { checkpointLabels, checkpointIssues, type CheckpointMode } from "./codeLearning";
+import { QuestionContent, AnswerContent } from "./QuestionContent";
+import { hasCodeContent, optionPresentation } from "./questionLayout";
 import { QuestionSetup } from "./QuestionSetup";
 import { Welcome, readLocal, writeLocal, guideKey, useSpotlight, type GuideStatus } from "./onboarding";
 import { useEffect, useMemo, useState } from "react";
@@ -59,6 +63,7 @@ type ProjectDraft = {
 };
 type EditorDraft = {
   type: QuestionType;
+  checkpoint: "" | CheckpointMode;
   question: string;
   optionA: string;
   optionB: string;
@@ -760,6 +765,7 @@ function App() {
       id: makeUniqueId(editorDraft.question, questionList.map((question) => question.id)),
       bankId: bank.id,
       type: editorDraft.type,
+      checkpoint: editorDraft.checkpoint || undefined,
       question: editorDraft.question.replace(/\s+$/, ""),
       options,
       correctAnswer: normalizedEditorAnswer(editorDraft),
@@ -1604,13 +1610,14 @@ function PracticePage(props: {
 
   const question = props.activeQuiz[props.quizIndex];
   const type = questionType(question);
+  const codeQuestion = hasCodeContent(question.question);
   const selected = props.answers[question.id];
   const isAnswered = Boolean(selected);
   const isCorrect = isResponseCorrect(question, selected);
   const draftResponse = pending[question.id] ?? "";
   const selectedLetters = answerLetters(isAnswered ? selected : draftResponse);
   const submitPending = () => {
-    if (draftResponse.trim()) props.onAnswer(question.id, type === "multiple" ? draftResponse : draftResponse.trim());
+    if (draftResponse.trim()) props.onAnswer(question.id, type === "multiple" || question.checkpoint === "output" ? draftResponse : draftResponse.trim());
   };
   const showAnswerFeedback = isAnswered && !props.hideTimedExamFeedback;
   const progress = ((props.quizIndex + 1) / props.activeQuiz.length) * 100;
@@ -1624,7 +1631,7 @@ function PracticePage(props: {
         <div>
           <p className="section-label">Question {props.quizIndex + 1} of {props.activeQuiz.length}</p>
           <h2>{question.topic} · {question.difficulty}</h2>
-          <p className="question-meta">{typeLabel(type)}{question.source && !["CSV", "JSON", "TXT", "GIFT", "Editor"].includes(question.source) ? ` · ${question.source}` : ""}</p>
+          <p className="question-meta">{question.checkpoint ? checkpointLabels[question.checkpoint] : typeLabel(type)}{question.source && !["CSV", "JSON", "TXT", "GIFT", "Editor"].includes(question.source) ? ` · ${question.source}` : ""}</p>
         </div>
         <div className="quiz-tools">
           <button className={props.flags[question.id] ? "button warning" : "button secondary"} onClick={() => props.onToggleFlag(question.id)}>
@@ -1646,11 +1653,18 @@ function PracticePage(props: {
           <span style={{ width: `${examProgress}%` }} />
         </div>
       )}
-      <article className="question-card">
-        <h3 className="question-text">{question.question}</h3>
+      <article className={codeQuestion ? "question-card code-question-card" : "question-card"}>
+        <div className={codeQuestion ? "code-question-layout" : "question-standard-layout"}>
+        <div className="question-reading">
+        <QuestionContent key={question.id} text={question.question} checkpoint={question.checkpoint} selectedLine={question.checkpoint === "line" ? Number(isAnswered ? selected : draftResponse) : undefined} onSelectLine={!isAnswered ? line => setPending(current => ({ ...current, [question.id]: String(line) })) : undefined} />
         {question.image && isWebImage(question.image) && <img className="question-image" src={question.image} alt="Figure for this question" />}
-        {isChoiceType(type) ? (
-          <div className="option-list" role={type === "multiple" ? "group" : undefined} aria-label={type === "multiple" ? "Select all that apply" : undefined}>
+        </div>
+        <div className="question-response">
+        {codeQuestion && !question.checkpoint && <p className="section-label">{type === "multiple" ? "Choose all that apply" : type === "numeric" ? "Enter your result" : type === "text" ? "Your response" : "Choose your answer"}</p>}
+        {question.checkpoint ? (
+          <CheckpointAnswer mode={question.checkpoint} value={isAnswered ? selected : draftResponse} answered={isAnswered} onChange={value => setPending(current => ({ ...current, [question.id]: value }))} onSubmit={submitPending} />
+        ) : isChoiceType(type) ? (
+          <div className={codeQuestion && question.options.every(option => optionPresentation(option, true) === "output") ? "option-list output-comparison" : "option-list"} role={type === "multiple" ? "group" : undefined} aria-label={type === "multiple" ? "Select all that apply" : undefined}>
             {question.options.map((option, index) => {
               const label = indexToLetter(index);
               const isPicked = selectedLetters.includes(label);
@@ -1675,7 +1689,7 @@ function PracticePage(props: {
                   }
                 >
                   <span>{type === "multiple" ? (isPicked ? "✓" : label) : label}</span>
-                  <div className="option-text">{option}</div>
+                  <AnswerContent text={option} codeQuestion={codeQuestion} />
                 </button>
               );
             })}
@@ -1709,10 +1723,12 @@ function PracticePage(props: {
             )}
           </form>
         )}
+        </div>
         {showAnswerFeedback && (
           <div id="guide-feedback" className={isCorrect ? "feedback correct" : "feedback wrong"}>
-            <strong>{isCorrect ? "Correct" : `Incorrect. Correct answer: ${formatCorrectAnswer(question)}`}</strong>
+            <strong className="multiline-text">{isCorrect ? "Correct" : `Incorrect. Correct answer: ${formatCorrectAnswer(question)}`}</strong>
             <p className="multiline-text">{question.explanation}</p>
+            <VisualExplanation key={question.id} question={question} />
             {question.verifyNote && <p className="verify-note"><b>Verify with your instructor:</b> {question.verifyNote}</p>}
             {props.guideAnswered && <button className="button primary" onClick={props.onFinishGuide}>Finish walkthrough & save session</button>}
           </div>
@@ -1723,6 +1739,7 @@ function PracticePage(props: {
             <p>Feedback is hidden until the timed exam is submitted.</p>
           </div>
         )}
+        </div>
       </article>
       <div className="quiz-footer">
         <button className="button secondary" onClick={props.onPrevious} disabled={props.quizIndex === 0}>
@@ -2086,7 +2103,7 @@ function NotebookPage({
               <strong>{question.topic}</strong>
               <span>{question.timesWrong} misses · last reviewed today</span>
             </div>
-            <p className="multiline-text">{question.question}</p>
+            <QuestionContent text={question.question} />
             <textarea
               value={question.note ?? ""}
               onChange={(event) => onNoteChange(question.id, event.target.value)}
@@ -2197,17 +2214,18 @@ function FlashcardsPage({
           <span className="chip strong">{flashcardIndex + 1} / {questions.length}</span>
         </div>
         <div className="flashcard-face">
-          <h3 className="question-text">{card.question}</h3>
+          <QuestionContent key={card.id} text={card.question} />
           {card.image && isWebImage(card.image) && <img className="question-image" src={card.image} alt="Figure for this question" />}
           {revealed ? (
             <div className="flashcard-back">
               <strong className="multiline-text">Answer {describeCorrectAnswer(card)}</strong>
               <p className="multiline-text">{card.explanation}</p>
+              <VisualExplanation key={card.id} question={card} />
               {card.verifyNote && <p className="verify-note"><b>Verify with your instructor:</b> {card.verifyNote}</p>}
               {card.options.length > 0 && (
                 <ul>
                   {card.options.map((option, index) => (
-                    <li key={`${index}-${option}`} className="multiline-text">{indexToLetter(index)}. {option}</li>
+                    <li key={`${index}-${option}`} className="multiline-text">{indexToLetter(index)}. <AnswerContent text={option} codeQuestion={hasCodeContent(card.question)} /></li>
                   ))}
                 </ul>
               )}
@@ -2288,13 +2306,21 @@ function EditorPage({
         </label>
         <label>
           Question type
-          <select value={draft.type} onChange={(event) => update("type", event.target.value as QuestionType)}>
+          <select disabled={Boolean(draft.checkpoint)} value={draft.type} onChange={(event) => update("type", event.target.value as QuestionType)}>
             <option value="single">Single answer</option>
             <option value="multiple">Select all that apply</option>
             <option value="numeric">Numeric answer</option>
             <option value="text">Short answer</option>
           </select>
         </label>
+        <label>
+          Code checkpoint
+          <select aria-label="Code checkpoint" value={draft.checkpoint} onChange={event => setDraft(current => ({ ...current, checkpoint: event.target.value as "" | CheckpointMode, type: event.target.value === "line" ? "numeric" : event.target.value ? "text" : current.type, correctAnswer: "" }))}>
+            <option value="">Standard question</option>
+            {Object.entries(checkpointLabels).map(([mode, label]) => <option key={mode} value={mode}>{label}</option>)}
+          </select>
+        </label>
+        {draft.checkpoint && <p className="rule-note">Use one fenced code block. For a missing statement, put one ___ blank in the code. For a faulty line, give its displayed line number as the answer. Output answers preserve case, spaces, and line breaks.</p>}
         <label>
           Question body
           <textarea className="code-friendly" value={draft.question} onChange={(event) => update("question", event.target.value)} />
@@ -2330,8 +2356,8 @@ function EditorPage({
             </fieldset>
           ) : (
             <label>
-              Correct answer{draft.type === "text" ? " (separate alternatives with |)" : ""}
-              <input value={draft.correctAnswer} onChange={(event) => update("correctAnswer", event.target.value)} />
+              Correct answer{draft.type === "text" && !draft.checkpoint ? " (separate alternatives with |)" : ""}
+              {draft.checkpoint && draft.checkpoint !== "line" ? <textarea className="checkpoint-input" rows={4} spellCheck={false} value={draft.correctAnswer} onChange={event => update("correctAnswer", event.target.value)} /> : <input value={draft.correctAnswer} onChange={(event) => update("correctAnswer", event.target.value)} />}
             </label>
           )}
           <label>
@@ -2363,7 +2389,7 @@ function EditorPage({
           </div>
         </div>
         <article className="question-preview">
-          <h3 className="question-text">{draft.question}</h3>
+          <QuestionContent text={draft.question} checkpoint={draft.checkpoint || undefined} />
           {draft.image.trim() && isWebImage(draft.image) && <img className="question-image" src={draft.image} alt="Figure preview" />}
           {isChoiceType(draft.type) ? (
             editorDraftOptions(draft).map((option, index) => (
@@ -2881,6 +2907,7 @@ function validateEditorDraft(draft: EditorDraft, hasBank: boolean) {
   } else if (draft.type === "numeric" && draft.correctAnswer.split("|").some((value) => parseNumber(value) === null)) {
     issues.push("Numeric answer must be a number");
   }
+  issues.push(...checkpointIssues({ checkpoint: draft.checkpoint || undefined, question: draft.question, type: draft.type, correctAnswer: draft.correctAnswer }));
   if (draft.image.trim() && !isWebImage(draft.image)) issues.push("Image must be a web address (https://)");
   if (!draft.explanation.trim()) issues.push("Explanation is missing");
   if (!draft.topic.trim()) issues.push("Topic is missing");
@@ -2896,7 +2923,7 @@ function editorDraftOptions(draft: EditorDraft) {
 }
 
 function normalizedEditorAnswer(draft: EditorDraft) {
-  return isChoiceType(draft.type) ? answerLetters(draft.correctAnswer).join(",") : draft.correctAnswer.trim();
+  return draft.checkpoint === "output" ? draft.correctAnswer.replace(/\r\n?/g, "\n") : isChoiceType(draft.type) ? answerLetters(draft.correctAnswer).join(",") : draft.correctAnswer.trim();
 }
 
 function buildMistakesCsv(questions: StudyQuestion[]) {
@@ -3005,6 +3032,7 @@ function defaultBankDraft(selectedProjectId: string, courseProjects: CourseProje
 function defaultEditorDraft(): EditorDraft {
   return {
     type: "single",
+    checkpoint: "",
     question: "",
     optionA: "",
     optionB: "",
